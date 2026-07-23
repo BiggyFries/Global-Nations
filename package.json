@@ -10,7 +10,8 @@
     "test:watch": "vitest",
     "test:e2e": "node scripts/e2e-smoke.mjs",
     "test:scale": "node scripts/scale-smoke.mjs",
-    "test:interactions": "node scripts/interaction-upgrade.mjs"
+    "test:interactions": "node scripts/interaction-upgrade.mjs",
+    "test:public": "node scripts/public-smoke.mjs"
   },
   "dependencies": {
     "three": "^0.180.0",

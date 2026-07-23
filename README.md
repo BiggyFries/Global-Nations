@@ -2,6 +2,8 @@
 
 Global Nations is an original real-time globe strategy prototype built with TypeScript, Vite, and Three.js. It implements the first playable vertical slice of the development plan: deterministic 10 Hz simulation, nation and tribe expansion, terrain warfare, component-based encirclement, construction, Wonders, AI, technology, diplomacy, strategic missiles, SAM interception, fallout, saves, and both territorial and Mars victories.
 
+**Play the latest public build:** [biggyfries.github.io/Global-Nations](https://biggyfries.github.io/Global-Nations/)
+
 ## Run locally
 
 ```bash
@@ -21,6 +23,7 @@ npm run build
 npm run test:e2e
 npm run test:interactions
 npm run test:scale
+npm run test:public
 ```
 
 The browser tests expect Google Chrome at its standard macOS application path. `test:e2e` covers setup, construction, era progression, Missile Silo and SAM construction, a nuclear flight and impact, a successful SAM interception, fallout, build UI, save/load, text-state output, and browser console errors. `test:interactions` exercises the Attack Force slider, canvas click-to-attack, immutable water, Capital focus, Fleet transit, and beachhead resolution. `test:scale` creates 100 full nations plus 200 tribes and checks 100 simulation ticks against the 100 ms tick budget.

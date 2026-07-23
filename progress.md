@@ -51,3 +51,5 @@ Original prompt: PLEASE IMPLEMENT THIS PLAN: Global Nations — a deterministic 
 - Added a GitHub Actions Pages workflow that installs locked dependencies, runs the deterministic test suite, builds the Vite production bundle, and deploys only `dist`.
 - Added a build-only `/Global-Nations/` Vite base path while preserving the local development server at `/`.
 - Verified 14 tests pass and the production HTML references `/Global-Nations/assets/...` as required for a project Pages site.
+- Created the public `BiggyFries/Global-Nations` repository, enabled HTTPS Pages with the GitHub Actions publishing source, and deployed `https://biggyfries.github.io/Global-Nations/`.
+- Added a reusable public-site smoke test. The deployed build loaded without asset or console errors, accepted a 99% canvas attack, advanced deterministically, and grew the player's territory from 13 to 16 cells. The production gameplay screenshot was visually inspected.
