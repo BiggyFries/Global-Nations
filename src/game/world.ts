@@ -2,8 +2,8 @@ import { feature } from "topojson-client";
 import atlas from "world-atlas/land-50m.json";
 import { TerrainKind, WORLD_HEIGHT, WORLD_WIDTH, type WorldData } from "./types";
 
-const VISUAL_WIDTH = 1920;
-const VISUAL_HEIGHT = 960;
+const VISUAL_WIDTH = 2880;
+const VISUAL_HEIGHT = 1440;
 // Forest climate data remains available in TerrainKind/TERRAIN_INFO for a future
 // biome pass. The current prototype intentionally renders those regions as open land.
 const FORESTS_ENABLED = false;
@@ -40,36 +40,37 @@ function softBand(value: number, minimum: number, maximum: number, feather: numb
 }
 
 function regionalElevation(lon: number, lat: number): number {
+  const bell = (value: number, center: number, spread: number): number => Math.exp(-Math.pow((value - center) / spread, 2));
   const andesCenter = -73 + Math.max(-2, Math.min(2, lat * 0.035));
-  const andes = softBand(lat, -57, 13, 8) * Math.max(0, 1 - Math.abs(lon - andesCenter) / 7);
-  const rockies = softBand(lat, 25, 69, 9) * Math.max(0, 1 - Math.abs(lon - (-114 + (lat - 45) * -0.13)) / 12);
-  const himalaya = softBand(lon, 63, 108, 10) * softBand(lat, 23, 41, 6);
-  const centralAsia = softBand(lon, 38, 92, 12) * softBand(lat, 33, 52, 7) * 0.72;
-  const alps = softBand(lon, -5, 30, 8) * softBand(lat, 38, 50, 5) * 0.62;
-  const eastAfrica = softBand(lon, 25, 44, 6) * softBand(lat, -18, 18, 7) * 0.58;
-  const australia = softBand(lon, 138, 154, 6) * softBand(lat, -43, -12, 8) * 0.22;
-  const scandinavia = softBand(lon, 3, 31, 8) * softBand(lat, 57, 72, 6) * 0.5;
-  const japan = softBand(lon, 128, 147, 5) * softBand(lat, 28, 47, 6) * 0.46;
+  const andes = softBand(lat, -57, 13, 9) * bell(lon, andesCenter, 3.2);
+  const rockies = softBand(lat, 25, 69, 10) * bell(lon, -114 + (lat - 45) * -0.13, 5);
+  const himalaya = bell(lon, 85, 24) * bell(lat, 31.5, 5.2);
+  const centralAsia = bell(lon, 66, 31) * bell(lat, 42, 8.5) * 0.72;
+  const alps = bell(lon, 13, 13) * bell(lat, 45, 3.8) * 0.62;
+  const eastAfrica = bell(lon, 34, 5.8) * bell(lat, 0, 19) * 0.58;
+  const australia = bell(lon, 147, 7) * bell(lat, -27, 15) * 0.22;
+  const scandinavia = bell(lon, 17, 12) * bell(lat, 65, 7) * 0.5;
+  const japan = bell(lon, 138, 5) * bell(lat, 37, 8) * 0.46;
   return Math.max(andes, rockies, himalaya, centralAsia, alps, eastAfrica, australia, scandinavia, japan);
 }
 
 function geographicDryness(lon: number, lat: number, noise: number): number {
-  let dry = softBand(Math.abs(lat), 12, 42, 10) * 0.3;
-  dry += softBand(lon, -27, 43, 15) * softBand(lat, 8, 39, 10) * 0.72;
-  dry += softBand(lon, 28, 69, 11) * softBand(lat, 7, 38, 10) * 0.64;
-  dry += softBand(lon, 104, 155, 13) * softBand(lat, -41, -12, 10) * 0.68;
-  dry += softBand(lon, 41, 119, 17) * softBand(lat, 29, 55, 9) * 0.45;
-  dry += softBand(lon, -131, -96, 10) * softBand(lat, 19, 44, 9) * 0.4;
-  dry += softBand(lon, -84, -63, 6) * softBand(lat, -36, -12, 8) * 0.5;
-  dry += softBand(lon, 6, 37, 9) * softBand(lat, -36, -12, 8) * 0.42;
+  const bell = (value: number, center: number, spread: number): number => Math.exp(-Math.pow((value - center) / spread, 2));
+  let dry = bell(Math.abs(lat), 27, 14) * 0.26;
+  dry += bell(lon, 8, 39) * bell(lat, 24, 13) * 0.78;
+  dry += bell(lon, 49, 18) * bell(lat, 23, 11) * 0.7;
+  dry += bell(lon, 130, 27) * bell(lat, -27, 14) * 0.72;
+  dry += bell(lon, 79, 34) * bell(lat, 42, 10) * 0.5;
+  dry += bell(lon, -114, 15) * bell(lat, 31, 10) * 0.46;
+  dry += bell(lon, -72, 5) * bell(lat, -24, 13) * 0.56;
+  dry += bell(lon, 21, 15) * bell(lat, -24, 12) * 0.48;
   return Math.max(0, Math.min(1, dry + noise * 0.22));
 }
 
 function classifyTerrain(lon: number, lat: number, noise: number, moisture: number, elevation: number): TerrainKind {
   const absLat = Math.abs(lat);
   if (absLat > 76 || (absLat > 67 && elevation > 0.42)) return TerrainKind.Snow;
-  if (elevation > 0.64) return TerrainKind.Mountain;
-  if (absLat > 59) return TerrainKind.Tundra;
+  if (elevation > 0.82) return TerrainKind.Mountain;
   const dry = geographicDryness(lon, lat, 1 - moisture);
   if (dry > 0.66 && elevation < 0.58) return TerrainKind.Desert;
   const tropicalWet = Math.max(0, 1 - absLat / 25) * moisture;
@@ -135,7 +136,8 @@ export function createWorld(seed = 42): WorldData {
       const noise = smoothNoise(x, y, seed);
       const moisture = smoothNoise(x + 317, y + 97, seed + 17);
       const ridge = regionalElevation(lon, lat);
-      const elevation = Math.max(0.045, Math.min(1, 0.06 + noise * 0.27 + ridge * (0.48 + noise * 0.32)));
+      const reliefNoise = valueNoise(x, y, 42, seed + 43) * 0.62 + valueNoise(x, y, 150, seed + 67) * 0.38;
+      const elevation = Math.max(0.035, Math.min(1, 0.055 + ridge * (0.7 + reliefNoise * 0.3)));
       visualElevation[index] = Math.round(elevation * 255);
       visualTerrain[index] = classifyTerrain(lon, lat, noise, moisture, elevation);
     }

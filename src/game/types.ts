@@ -1,6 +1,6 @@
 export const TICKS_PER_SECOND = 10;
-export const WORLD_WIDTH = 480;
-export const WORLD_HEIGHT = 240;
+export const WORLD_WIDTH = 960;
+export const WORLD_HEIGHT = 480;
 export const EARTH_RADIUS_KM = 6371;
 
 export enum TerrainKind {
@@ -25,6 +25,7 @@ export type Personality =
 export type Era = "Ancient" | "Medieval" | "Industrial" | "Modern" | "Space";
 export type BuildingState = "constructing" | "completed" | "damaged" | "repairing";
 export type BuildingType =
+  | "capital"
   | "city"
   | "fortress"
   | "port"
@@ -77,6 +78,9 @@ export interface Nation {
   allies: number[];
   tradePartners: number[];
   marsProgress: number;
+  eraUpgradeTarget?: Era;
+  eraUpgradeStartedTick?: number;
+  eraUpgradeCompleteTick?: number;
 }
 
 export interface AttackFront {
@@ -86,9 +90,12 @@ export interface AttackFront {
   targetCell: number;
   frontCell: number;
   commitment: number;
+  initialTroops: number;
   troops: number;
   startedTick: number;
   active: boolean;
+  retreating: boolean;
+  capturedCells: number;
 }
 
 export interface NavalExpedition {
@@ -102,6 +109,39 @@ export interface NavalExpedition {
   arrivalTick: number;
   active: boolean;
   resolved: boolean;
+  retreating: boolean;
+  retreatStartTick: number;
+  retreatArrivalTick: number;
+  retreatStartProgress: number;
+}
+
+export interface TradeShip {
+  id: number;
+  owner: number;
+  partner: number;
+  sourcePort: number;
+  targetPort: number;
+  sourceCell: number;
+  targetCell: number;
+  launchTick: number;
+  arrivalTick: number;
+  cargo: number;
+  active: boolean;
+  piratedBy?: number;
+}
+
+export interface Warship {
+  id: number;
+  owner: number;
+  portId: number;
+  cell: number;
+  health: number;
+  maxHealth: number;
+  state: "patrol" | "engaging" | "repairing";
+  targetType?: "transport" | "warship" | "trade";
+  targetId?: number;
+  lastFireTick: number;
+  active: boolean;
 }
 
 export interface Building {
@@ -170,9 +210,13 @@ export type GameCommand =
   | { type: "attack"; cell: number; commitment: number }
   | { type: "naval_attack"; cell: number; commitment: number }
   | { type: "stop_attacks" }
+  | { type: "retreat_attack"; attackId: number }
+  | { type: "retreat_fleet"; expeditionId: number }
+  | { type: "build_warship"; portId: number }
   | { type: "build"; cell: number; building: BuildingType }
   | { type: "repair"; buildingId: number }
   | { type: "research"; techId: string }
+  | { type: "upgrade_era" }
   | { type: "launch"; cell: number; missile: Exclude<MissileKind, "interceptor" | "warhead"> }
   | { type: "diplomacy"; nationId: number; action: "alliance" | "trade" | "break" }
   | { type: "start_mars"; cell: number }
@@ -192,6 +236,8 @@ export interface GameSummary {
   buildings: Building[];
   attacks: AttackFront[];
   navalExpeditions: NavalExpedition[];
+  tradeShips: TradeShip[];
+  warships: Warship[];
   missiles: Missile[];
   encirclements: EncirclementStatus[];
   events: GameEvent[];
@@ -201,7 +247,7 @@ export interface GameSummary {
 }
 
 export interface SaveGame {
-  version: 1;
+  version: 2;
   config: GameConfig;
   tick: number;
   owner: number[];
@@ -210,12 +256,16 @@ export interface SaveGame {
   buildings: Building[];
   attacks: AttackFront[];
   navalExpeditions?: NavalExpedition[];
+  tradeShips?: TradeShip[];
+  warships?: Warship[];
   missiles: Missile[];
   mode: GameSummary["mode"];
   winner?: number;
   randomState?: number;
   nextAttackId?: number;
   nextNavalId?: number;
+  nextTradeShipId?: number;
+  nextWarshipId?: number;
   nextBuildingId?: number;
   nextMissileId?: number;
   nextEventId?: number;

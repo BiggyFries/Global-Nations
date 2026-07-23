@@ -1,8 +1,8 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BUILDINGS, TERRAIN_INFO } from "./data";
-import { TerrainKind, type AttackFront, type Building, type EncirclementStatus, type Missile, type Nation, type NavalExpedition, type WorldData } from "./types";
-import { cellToLonLat, lonLatToCell } from "./world";
+import { TerrainKind, type AttackFront, type Building, type EncirclementStatus, type Missile, type Nation, type NavalExpedition, type TradeShip, type Warship, type WorldData } from "./types";
+import { cellToLonLat, lonLatToCell, neighbors } from "./world";
 import type { RoomSimulation } from "./simulation";
 
 const GLOBE_RADIUS = 3.2;
@@ -79,15 +79,16 @@ export class GlobeRenderer {
   private readonly pointer = new THREE.Vector2();
   private pointerDown = new THREE.Vector2();
   private selectHandler: (cell: number) => void = () => undefined;
-  private commandHandler: (cell: number) => void = () => undefined;
+  private commandHandler: (cell: number, clientX: number, clientY: number) => void = () => undefined;
   private lastStructureSignature = "";
   private lastMissileSignature = "";
   private lastShipSignature = "";
   private lastLabelSignature = "";
+  private ownershipVisible = true;
 
   constructor(private readonly host: HTMLElement, readonly world: WorldData, private readonly simulation: RoomSimulation) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(2.5, Math.max(1.5, window.devicePixelRatio)));
+    this.renderer.setPixelRatio(Math.min(3, Math.max(1.5, window.devicePixelRatio)));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.42;
@@ -105,8 +106,8 @@ export class GlobeRenderer {
     this.controls.enablePan = false;
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.055;
-    this.controls.minDistance = 3.43;
-    this.controls.maxDistance = 11.4;
+    this.controls.minDistance = 3.38;
+    this.controls.maxDistance = 16;
     this.controls.rotateSpeed = 0.42;
     this.controls.zoomSpeed = 0.8;
 
@@ -119,7 +120,7 @@ export class GlobeRenderer {
     this.ownerTexture.colorSpace = THREE.SRGBColorSpace;
     this.ownerTexture.wrapS = THREE.RepeatWrapping;
     this.ownerTexture.minFilter = THREE.LinearFilter;
-    this.ownerTexture.magFilter = THREE.LinearFilter;
+    this.ownerTexture.magFilter = THREE.NearestFilter;
 
     const material = new THREE.ShaderMaterial({
       uniforms: {
@@ -127,6 +128,7 @@ export class GlobeRenderer {
         elevationMap: { value: this.elevationTexture },
         ownerMap: { value: this.ownerTexture },
         time: { value: 0 },
+        showOwnership: { value: 1 },
         ownerTexel: { value: new THREE.Vector2(1 / world.width, 1 / world.height) },
         terrainTexel: { value: new THREE.Vector2(1 / (world.visualWidth ?? world.width), 1 / (world.visualHeight ?? world.height)) },
       },
@@ -140,7 +142,8 @@ export class GlobeRenderer {
           vUv = uv;
           vElevation = texture2D(elevationMap, uv).r;
           vNormalW = normalize(normalMatrix * normal);
-          vec3 displaced = position * (1.0 + vElevation * 0.038);
+          float relief = pow(max(0.0, vElevation), 1.55);
+          vec3 displaced = position * (1.0 + relief * 0.075);
           vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
           vPositionW = worldPos.xyz;
           gl_Position = projectionMatrix * viewMatrix * worldPos;
@@ -151,6 +154,7 @@ export class GlobeRenderer {
         uniform sampler2D elevationMap;
         uniform sampler2D ownerMap;
         uniform float time;
+        uniform float showOwnership;
         uniform vec2 ownerTexel;
         uniform vec2 terrainTexel;
         varying vec2 vUv;
@@ -168,29 +172,27 @@ export class GlobeRenderer {
           float landMask = step(0.004, vElevation);
           vec3 color = terrain.rgb;
           color = mix(color, sqrt(max(color, vec3(0.0))), mix(0.08, 0.3, landMask));
-          if (own.a > 0.92) {
+          if (showOwnership > 0.5 && own.a > 0.92) {
             float gray = dot(color, vec3(0.299, 0.587, 0.114));
             float pulse = 0.88 + 0.055 * sin(time * 1.7 + vUv.x * 42.0);
             color = mix(color, vec3(gray * pulse), 0.72);
-          } else if (own.a > 0.82) {
+          } else if (showOwnership > 0.5 && own.a > 0.82) {
             float stripe = step(0.5, fract((vUv.x + vUv.y) * 160.0));
             color = mix(color, vec3(0.9, 0.16, 0.045), 0.48 + stripe * 0.16);
-          } else if (own.a > 0.70) {
-            color = mix(color, own.rgb, 0.52);
-          } else if (own.a > 0.60) {
-            color = mix(color, own.rgb, 0.76);
-          } else if (own.a > 0.02) {
-            color = mix(color, own.rgb, 0.32);
+          } else if (showOwnership > 0.5 && own.a > 0.70) {
+            color = mix(color, own.rgb, 0.45);
+          } else if (showOwnership > 0.5 && own.a > 0.02) {
+            color = mix(color, own.rgb, own.a > 0.57 ? 0.38 : 0.3);
           }
 
-          vec4 left = texture2D(ownerMap, vUv - vec2(ownerTexel.x, 0.0));
-          vec4 right = texture2D(ownerMap, vUv + vec2(ownerTexel.x, 0.0));
-          vec4 up = texture2D(ownerMap, vUv + vec2(0.0, ownerTexel.y));
-          vec4 down = texture2D(ownerMap, vUv - vec2(0.0, ownerTexel.y));
+          vec4 left = texture2D(ownerMap, vUv - vec2(ownerTexel.x * 0.55, 0.0));
+          vec4 right = texture2D(ownerMap, vUv + vec2(ownerTexel.x * 0.55, 0.0));
+          vec4 up = texture2D(ownerMap, vUv + vec2(0.0, ownerTexel.y * 0.55));
+          vec4 down = texture2D(ownerMap, vUv - vec2(0.0, ownerTexel.y * 0.55));
           float edge = max(max(ownerDelta(own, left), ownerDelta(own, right)), max(ownerDelta(own, up), ownerDelta(own, down)));
-          if (own.a > 0.02) {
+          if (showOwnership > 0.5 && own.a > 0.02) {
             vec3 borderColor = own.a > 0.92 ? vec3(0.25, 0.22, 0.16) : own.a > 0.60 && own.a < 0.70 ? mix(own.rgb, vec3(1.0), 0.5) : vec3(0.95);
-            color = mix(color, borderColor, edge * (own.a > 0.60 && own.a < 0.70 ? 0.62 : 0.34));
+            color = mix(color, borderColor, edge * (own.a > 0.60 && own.a < 0.70 ? 0.4 : 0.28));
           }
 
           vec3 lightDir = normalize(vec3(-0.5, 0.7, 0.9));
@@ -206,21 +208,20 @@ export class GlobeRenderer {
           float waveC = sin(vUv.x * 91.0 + vUv.y * 207.0 + time * 0.31);
           float waves = (waveA + waveB + waveC) / 3.0;
           color *= 1.0 + (1.0 - landMask) * waves * 0.045;
-          float relief = clamp(0.96 + (eLeft - eRight) * 3.0 + (eDown - eUp) * 2.0, 0.62, 1.34);
+          float relief = clamp(0.94 + (eLeft - eRight) * 5.8 + (eDown - eUp) * 4.2, 0.48, 1.52);
           float diffuse = 0.82 + max(0.0, dot(vNormalW, lightDir)) * 0.24 + max(0.0, dot(vNormalW, viewDir)) * 0.3;
           float specular = (1.0 - landMask) * pow(max(0.0, dot(reflect(-lightDir, vNormalW), viewDir)), 54.0) * (0.22 + max(0.0, waves) * 0.09);
           float rim = pow(1.0 - max(0.0, dot(normalize(vNormalW), viewDir)), 2.2);
           color *= diffuse;
           color *= mix(1.0, relief, landMask);
           color += (1.0 - landMask) * vec3(0.002, 0.007, 0.014);
-          if (own.a > 0.60 && own.a < 0.70) color = mix(color, own.rgb, 0.3);
           color += vec3(0.42, 0.68, 0.82) * specular;
           color += vec3(0.06, 0.16, 0.24) * rim;
           gl_FragColor = vec4(color, 1.0);
         }
       `,
     });
-    this.globe = new THREE.Mesh(new THREE.SphereGeometry(GLOBE_RADIUS, 512, 256), material);
+    this.globe = new THREE.Mesh(new THREE.SphereGeometry(GLOBE_RADIUS, 768, 384), material);
     this.globe.rotation.y = -Math.PI / 2;
     this.scene.add(this.globe);
 
@@ -244,7 +245,7 @@ export class GlobeRenderer {
       new THREE.MeshBasicMaterial({
         map: this.createCloudTexture(),
         transparent: true,
-        opacity: 0.24,
+        opacity: 0.14,
         depthWrite: false,
         blending: THREE.NormalBlending,
       }),
@@ -265,7 +266,7 @@ export class GlobeRenderer {
       event.preventDefault();
       if (this.pointerDown.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 6) return;
       const cell = this.cellAtPointer(event.clientX, event.clientY);
-      if (cell >= 0) this.commandHandler(cell);
+      if (cell >= 0) this.commandHandler(cell, event.clientX, event.clientY);
     });
     window.addEventListener("resize", () => this.resize());
     this.resize();
@@ -275,7 +276,7 @@ export class GlobeRenderer {
     this.selectHandler = handler;
   }
 
-  onCommand(handler: (cell: number) => void): void {
+  onCommand(handler: (cell: number, clientX: number, clientY: number) => void): void {
     this.commandHandler = handler;
   }
 
@@ -301,8 +302,7 @@ export class GlobeRenderer {
         const broad = Math.sin(x * 0.038 + Math.sin(y * 0.041) * 2.2)
           + Math.sin(x * 0.017 - y * 0.029)
           + Math.sin(x * 0.083 + y * 0.047) * 0.45;
-        const hash = (((Math.imul(x + 19, 73856093) ^ Math.imul(y + 43, 19349663)) >>> 0) % 1000) / 1000;
-        const density = THREE.MathUtils.smoothstep(broad / 2.45 + hash * 0.34 - latitude * 0.3, 0.3, 0.7);
+        const density = THREE.MathUtils.smoothstep(broad / 2.45 - latitude * 0.3, 0.12, 0.62);
         image.data[index * 4] = 224;
         image.data[index * 4 + 1] = 238;
         image.data[index * 4 + 2] = 244;
@@ -332,15 +332,15 @@ export class GlobeRenderer {
     );
     for (let index = 0; index < terrain.length; index += 1) {
       const kind = terrain[index] as TerrainKind;
-      const base = colors.get(kind)!;
       const height = elevation[index] / 255;
-      const x = index % canvas.width;
+      const base = kind === TerrainKind.Mountain
+        ? colors.get(TerrainKind.Open)!.clone().lerp(colors.get(TerrainKind.Mountain)!, THREE.MathUtils.smoothstep(height, 0.72, 0.98))
+        : colors.get(kind)!;
       const y = Math.floor(index / canvas.width);
-      const variation = (((Math.imul(x + 31, 73856093) ^ Math.imul(y + 17, 19349663)) >>> 0) % 1000) / 1000;
       const latitudeLight = 1 - Math.abs(y / canvas.height - 0.5) * 2;
       const shade = kind === TerrainKind.Ocean
-        ? 0.68 + variation * 0.08 + latitudeLight * 0.07
-        : 0.91 + variation * 0.1 + height * 0.2 + latitudeLight * 0.035;
+        ? 0.72 + latitudeLight * 0.075
+        : 0.88 + height * 0.27 + latitudeLight * 0.04;
       image.data[index * 4] = Math.round(Math.min(1, base.r * shade) * 255);
       image.data[index * 4 + 1] = Math.round(Math.min(1, base.g * shade) * 255);
       image.data[index * 4 + 2] = Math.round(Math.min(1, base.b * shade) * 255);
@@ -409,10 +409,10 @@ export class GlobeRenderer {
       const nation = nations[owner - 1];
       if (!nation) continue;
       const state = active.get(cell);
-      if (state === "active") setPixel(image.data, cell, new THREE.Color("#ff2d1e"), 0.78);
-      else if (state === "candidate") setPixel(image.data, cell, new THREE.Color("#ffab24"), 0.74);
+      if (state === "active") setPixel(image.data, cell, new THREE.Color("#ff2d1e"), 0.88);
+      else if (state === "candidate") setPixel(image.data, cell, new THREE.Color("#ffab24"), 0.77);
       else if (nation.kind === "tribe") setPixel(image.data, cell, new THREE.Color("#777168"), 0.96);
-      else setPixel(image.data, cell, colorCache.get(owner)!, owner === this.simulation.playerId ? 0.66 : 0.52);
+      else setPixel(image.data, cell, colorCache.get(owner)!, owner === this.simulation.playerId ? 0.62 : 0.46);
     }
     ctx.putImageData(image, 0, 0);
     this.ownerTexture.needsUpdate = true;
@@ -428,14 +428,16 @@ export class GlobeRenderer {
       const definition = BUILDINGS[building.type];
       const normal = surfaceVector(building.cell, this.world, 1).normalize();
       const progress = building.state === "constructing" || building.state === "repairing" ? Math.max(0.08, building.progress / Math.max(1, building.buildTicks)) : 1;
-      const color = building.state === "damaged" ? 0x5b5e63 : building.wonder ? 0xf6ca58 : building.type === "silo" ? 0xe86c4c : building.type === "sam" ? 0x73d5bf : 0xe9eef2;
-      const geometry = building.type === "silo"
-        ? new THREE.ConeGeometry(0.021, 0.085, 8)
+      const color = building.state === "damaged" ? 0x5b5e63 : building.type === "capital" ? 0xffd56a : building.wonder ? 0xf6ca58 : building.type === "silo" ? 0xe86c4c : building.type === "sam" ? 0x73d5bf : 0xe9eef2;
+      const geometry = building.type === "capital"
+        ? new THREE.CylinderGeometry(0.019, 0.037, 0.064, 8)
+        : building.type === "silo"
+        ? new THREE.ConeGeometry(0.016, 0.068, 8)
         : building.type === "sam"
-          ? new THREE.CylinderGeometry(0.011, 0.03, 0.052, 8)
+          ? new THREE.CylinderGeometry(0.009, 0.024, 0.043, 8)
           : building.wonder
-            ? new THREE.OctahedronGeometry(0.047)
-            : new THREE.BoxGeometry(0.044, 0.044, 0.044);
+            ? new THREE.OctahedronGeometry(0.039)
+            : new THREE.BoxGeometry(0.033, 0.033, 0.033);
       const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.65, metalness: building.type === "silo" || building.type === "sam" ? 0.42 : 0.1, transparent: progress < 1, opacity: 0.45 + progress * 0.55, wireframe: progress < 0.35 }));
       mesh.position.copy(normal.clone().multiplyScalar(GLOBE_RADIUS + 0.027));
       mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
@@ -478,14 +480,22 @@ export class GlobeRenderer {
     }
   }
 
-  private updateShips(expeditions: NavalExpedition[]): void {
-    const signature = expeditions.map((expedition) => `${expedition.id}:${expedition.launchTick}:${expedition.arrivalTick}:${expedition.active}`).join("|") + `:${Math.floor(this.simulation.tick / 2)}`;
+  private updateShips(expeditions: NavalExpedition[], tradeShips: TradeShip[], warships: Warship[]): void {
+    const signature = [
+      ...expeditions.map((expedition) => `f${expedition.id}:${expedition.launchTick}:${expedition.arrivalTick}:${expedition.retreating}`),
+      ...tradeShips.map((ship) => `t${ship.id}:${ship.launchTick}:${ship.arrivalTick}`),
+      ...warships.map((ship) => `w${ship.id}:${Math.round(ship.health)}:${ship.state}:${ship.targetId ?? 0}`),
+    ].join("|") + `:${Math.floor(this.simulation.tick / 2)}`;
     if (signature === this.lastShipSignature) return;
     this.lastShipSignature = signature;
     this.shipGroup.clear();
     for (const expedition of expeditions) {
       const denominator = Math.max(1, expedition.arrivalTick - expedition.launchTick);
-      const progress = THREE.MathUtils.clamp((this.simulation.tick - expedition.launchTick) / denominator, 0, 1);
+      const outboundProgress = THREE.MathUtils.clamp((this.simulation.tick - expedition.launchTick) / denominator, 0, 1);
+      const returnProgress = expedition.retreating
+        ? THREE.MathUtils.clamp((this.simulation.tick - expedition.retreatStartTick) / Math.max(1, expedition.retreatArrivalTick - expedition.retreatStartTick), 0, 1)
+        : 0;
+      const progress = expedition.retreating ? expedition.retreatStartProgress * (1 - returnProgress) : outboundProgress;
       const route: THREE.Vector3[] = [];
       for (let step = 0; step <= 36; step += 1) route.push(routePosition(expedition.sourceCell, expedition.targetCell, step / 36, this.world, GLOBE_RADIUS + 0.022));
       this.shipGroup.add(new THREE.Line(
@@ -503,6 +513,40 @@ export class GlobeRenderer {
         ship.position.copy(position);
         ship.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
         this.shipGroup.add(ship);
+      }
+    }
+    for (const trade of tradeShips) {
+      const progress = THREE.MathUtils.clamp((this.simulation.tick - trade.launchTick) / Math.max(1, trade.arrivalTick - trade.launchTick), 0, 1);
+      const position = routePosition(trade.sourceCell, trade.targetCell, progress, this.world, GLOBE_RADIUS + 0.031);
+      const normal = position.clone().normalize();
+      const ship = new THREE.Mesh(
+        new THREE.BoxGeometry(0.021, 0.009, 0.047),
+        new THREE.MeshStandardMaterial({ color: 0xd2b879, roughness: 0.58, metalness: 0.12 }),
+      );
+      ship.position.copy(position);
+      ship.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
+      this.shipGroup.add(ship);
+    }
+    for (const warship of warships) {
+      const seaCell = neighbors(warship.cell, this.world).find((cell) => this.world.terrain[cell] === TerrainKind.Ocean);
+      const base = seaCell === undefined
+        ? surfaceVector(warship.cell, this.world, GLOBE_RADIUS + 0.036)
+        : routePosition(warship.cell, seaCell, 0.72, this.world, GLOBE_RADIUS + 0.036);
+      const normal = base.clone().normalize();
+      const tangent = new THREE.Vector3(-normal.z, 0, normal.x).normalize();
+      const patrolOffset = Math.sin(this.simulation.tick * 0.035 + warship.id) * 0.065;
+      const position = base.add(tangent.multiplyScalar(patrolOffset));
+      const ship = new THREE.Mesh(
+        new THREE.BoxGeometry(0.042, 0.014, 0.085),
+        new THREE.MeshStandardMaterial({ color: warship.state === "repairing" ? 0x7b858b : 0x8eaeb9, roughness: 0.4, metalness: 0.52 }),
+      );
+      ship.position.copy(position);
+      ship.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
+      this.shipGroup.add(ship);
+      if (warship.state === "engaging") {
+        const pulse = new THREE.Mesh(new THREE.SphereGeometry(0.016, 6, 6), new THREE.MeshBasicMaterial({ color: 0xffb45a }));
+        pulse.position.copy(position.clone().multiplyScalar(1.004));
+        this.shipGroup.add(pulse);
       }
     }
   }
@@ -582,7 +626,7 @@ export class GlobeRenderer {
     this.updateSpawnMarker(summary.mode === "spawn" ? this.simulation.reservedCell : -1, timeSeconds);
     this.updateBuildings(summary.buildings);
     this.updateMissiles(summary.missiles);
-    this.updateShips(summary.navalExpeditions);
+    this.updateShips(summary.navalExpeditions, summary.tradeShips, summary.warships);
     this.updateLabels(summary.nations);
     this.updateAttackLabels(summary.attacks, summary.nations);
     this.renderer.render(this.scene, this.camera);
@@ -597,13 +641,27 @@ export class GlobeRenderer {
     }
   }
 
-  focusCell(cell: number): void {
+  focusCell(cell: number, distance?: number): void {
     const normal = surfaceVector(cell, this.world, 1).normalize();
-    const distance = this.camera.position.length();
+    const targetDistance = distance ?? this.camera.position.length();
     this.controls.target.set(0, 0, 0);
-    this.camera.position.copy(normal.multiplyScalar(distance));
+    this.camera.position.copy(normal.multiplyScalar(targetDistance));
     this.camera.lookAt(0, 0, 0);
     this.controls.update();
+  }
+
+  setOwnershipVisible(visible: boolean): void {
+    this.ownershipVisible = visible;
+    (this.globe.material as THREE.ShaderMaterial).uniforms.showOwnership.value = visible ? 1 : 0;
+  }
+
+  toggleOwnership(): boolean {
+    this.setOwnershipVisible(!this.ownershipVisible);
+    return this.ownershipVisible;
+  }
+
+  isOwnershipVisible(): boolean {
+    return this.ownershipVisible;
   }
 
   screenPositionForCell(cell: number): { x: number; y: number; visible: boolean } {

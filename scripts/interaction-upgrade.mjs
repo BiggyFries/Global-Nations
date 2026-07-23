@@ -28,14 +28,17 @@ const visualProfile = await page.evaluate(() => {
     visualResolution: `${simulation.world.visualWidth}x${simulation.world.visualHeight}`,
     forestCells: [...simulation.world.terrain].filter((terrain) => terrain === 3).length,
     visualForestCells: [...simulation.world.visualTerrain].filter((terrain) => terrain === 3).length,
+    tundraCells: [...simulation.world.terrain].filter((terrain) => terrain === 4).length,
+    visualTundraCells: [...simulation.world.visualTerrain].filter((terrain) => terrain === 4).length,
     minZoom: globe.controls.minDistance,
     maxZoom: globe.controls.maxDistance,
     pixelRatio: globe.renderer.getPixelRatio(),
   };
 });
-if (visualProfile.simulationResolution !== "480x240" || visualProfile.visualResolution !== "1920x960") throw new Error(`World resolution regression: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.simulationResolution !== "960x480" || visualProfile.visualResolution !== "2880x1440") throw new Error(`World resolution regression: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.forestCells !== 0 || visualProfile.visualForestCells !== 0) throw new Error(`Forest biome is still active: ${JSON.stringify(visualProfile)}`);
-if (visualProfile.minZoom > 3.45 || visualProfile.maxZoom < 11 || visualProfile.pixelRatio < 1.5) throw new Error(`Zoom or pixel density regression: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.tundraCells !== 0 || visualProfile.visualTundraCells !== 0) throw new Error(`Tundra biome is still active: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.minZoom > 3.4 || visualProfile.maxZoom < 15.5 || visualProfile.pixelRatio < 1.5) throw new Error(`Zoom or pixel density regression: ${JSON.stringify(visualProfile)}`);
 
 const attackTarget = await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;
@@ -65,12 +68,16 @@ const selectedOnly = await page.evaluate(() => JSON.parse(window.render_game_to_
 if (selectedOnly.player.activeFronts !== 0) throw new Error("Left-click issued an attack instead of only selecting.");
 await page.mouse.click(attackTarget.point.x, attackTarget.point.y, { button: "right" });
 await page.waitForTimeout(150);
+if (!(await page.locator("#radial-menu").isVisible())) throw new Error("Right-click radial menu did not open.");
+await page.screenshot({ path: shot("radial-menu.png") });
+await page.click('[data-radial-action="attack"]');
 const attackState = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (attackState.attackCommitment !== 0.99 || attackState.player.activeFronts !== 1 || attackState.selected.cell !== attackTarget.cell) {
   throw new Error(`Right-click attack failed: ${JSON.stringify({ attackTarget, attackState })}`);
 }
 const attackLabel = await page.locator(".attack-troop-label:visible").textContent();
 if (!attackLabel || !attackLabel.match(/\d/)) throw new Error("Committed population label did not appear at the attack front.");
+if (attackState.player.population >= 7600) throw new Error(`Attack population was not reserved from the home population: ${JSON.stringify(attackState.player)}`);
 await page.evaluate(() => window.advanceTime(1200));
 const capturedState = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (capturedState.player.landCells <= attackState.player.landCells) throw new Error(`Captured territory did not become player land: ${JSON.stringify({ attackState, capturedState })}`);
@@ -83,6 +90,22 @@ await page.evaluate(() => {
   globe.controls.update();
 });
 await page.screenshot({ path: shot("captured-territory-closeup.png") });
+
+await page.keyboard.press("Space");
+const overlaysHidden = await page.evaluate(() => JSON.parse(window.render_game_to_text()).ownershipShadersVisible);
+if (overlaysHidden !== false) throw new Error("Space did not hide ownership shaders.");
+await page.keyboard.press("Space");
+const overlaysVisible = await page.evaluate(() => JSON.parse(window.render_game_to_text()).ownershipShadersVisible);
+if (overlaysVisible !== true) throw new Error("Space did not restore ownership shaders.");
+
+await page.click('[data-action="focus-self"]');
+const ownCapitalFocus = await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  return { distance: globe.camera.position.length(), point: globe.screenPositionForCell(simulation.nations[0].capital) };
+});
+if (Math.abs(ownCapitalFocus.point.x - 640) > 8 || Math.abs(ownCapitalFocus.point.y - 360) > 8 || ownCapitalFocus.distance > 5.9) {
+  throw new Error(`HUD Capital focus failed: ${JSON.stringify(ownCapitalFocus)}`);
+}
 
 const waterTarget = await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;
@@ -186,6 +209,7 @@ await page.locator("#attack-population").fill("1");
 await page.click('[data-action="fleet"]');
 await page.mouse.click(fleetTarget.point.x, fleetTarget.point.y, { button: "right" });
 await page.waitForTimeout(100);
+await page.click('[data-radial-action="fleet"]');
 const fleetLaunch = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (fleetLaunch.attackCommitment !== 0.01 || fleetLaunch.navalExpeditions.length !== 1 || fleetLaunch.navalExpeditions[0].committedPopulation !== 500) {
   throw new Error(`Fleet launch failed: ${JSON.stringify(fleetLaunch)}`);
@@ -197,13 +221,16 @@ await page.evaluate(() => {
 await page.screenshot({ path: shot("fleet-crossing.png") });
 const fleetMidpoint = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (fleetMidpoint.navalExpeditions.length !== 1) throw new Error("Fleet was not visible in transit");
+await page.click('[data-action="retreat-fleet"]');
+const fleetReturn = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (!fleetReturn.navalExpeditions[0]?.retreating) throw new Error(`Fleet return order failed: ${JSON.stringify(fleetReturn.navalExpeditions)}`);
 await page.evaluate(() => {
   const fleet = window.__globalNations.simulation.navalExpeditions.find((expedition) => expedition.active);
-  window.advanceTime((fleet.arrivalTick - window.__globalNations.simulation.tick + 2) * 100);
+  window.advanceTime((fleet.retreatArrivalTick - window.__globalNations.simulation.tick + 2) * 100);
 });
 const launchedTargetCell = fleetLaunch.navalExpeditions[0].targetCell;
 const fleetLanding = await page.evaluate((target) => ({ owner: window.__globalNations.simulation.owner[target], state: JSON.parse(window.render_game_to_text()) }), launchedTargetCell);
-if (fleetLanding.owner !== 1 || fleetLanding.state.navalExpeditions.length !== 0) throw new Error(`Fleet landing failed: ${JSON.stringify(fleetLanding)}`);
+if (fleetLanding.owner === 1 || fleetLanding.state.navalExpeditions.length !== 0) throw new Error(`Fleet return failed: ${JSON.stringify(fleetLanding)}`);
 
 await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;
@@ -223,4 +250,4 @@ await page.screenshot({ path: shot("terrain-closeup.png") });
 
 if (errors.length) throw new Error(`Browser console errors:\n${errors.join("\n")}`);
 await browser.close();
-console.log(JSON.stringify({ visualProfile, attackTarget, attackLabel, attackState, capturedState, waterTarget, waterState, focusCapital, focusState, fleetTarget, fleetLaunch, fleetMidpoint, fleetLanding, errors }, null, 2));
+console.log(JSON.stringify({ visualProfile, attackTarget, attackLabel, attackState, capturedState, overlaysHidden, overlaysVisible, ownCapitalFocus, waterTarget, waterState, focusCapital, focusState, fleetTarget, fleetLaunch, fleetMidpoint, fleetReturn, fleetLanding, errors }, null, 2));

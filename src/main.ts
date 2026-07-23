@@ -68,15 +68,16 @@ ui.onResume(() => {
 });
 ui.onFocus((cell) => {
   simulation.setSelectedCell(cell);
-  globe.focusCell(cell);
+  globe.focusCell(cell, 5.8);
   refresh(true);
 });
+ui.onToggleOwnership(() => globe.toggleOwnership());
 globe.onSelect((cell) => {
   if (!ui.handleCell(cell)) simulation.setSelectedCell(cell);
   refresh(true);
 });
-globe.onCommand((cell) => {
-  ui.handleCommandCell(cell);
+globe.onCommand((cell, clientX, clientY) => {
+  ui.handleCommandCell(cell, clientX, clientY);
   refresh(true);
 });
 
@@ -129,14 +130,21 @@ window.render_game_to_text = (): string => {
       money: Math.round(summary.player.money), research: Math.round(summary.player.research), landCells: summary.player.land,
       activeFronts: summary.attacks.filter((attack) => attack.attacker === summary.playerId).length,
       technologies: summary.player.techs.length,
+      eraUpgrade: summary.player.eraUpgradeTarget ? {
+        target: summary.player.eraUpgradeTarget,
+        secondsRemaining: Math.max(0, ((summary.player.eraUpgradeCompleteTick ?? summary.tick) - summary.tick) / 10),
+      } : null,
     } : null,
     visibleNations: summary.nations.filter((nation) => nation.alive && nation.kind !== "tribe").slice(0, 20).map((nation) => ({ id: nation.id, name: nation.name, kind: nation.kind, era: nation.era, land: nation.land })),
     selectedNation: summary.nations.find((nation) => nation.id === summary.selectedNation)?.name ?? null,
     buildings: summary.buildings.filter((building) => building.owner === summary.playerId || building.cell === summary.selectedCell).map((building) => ({ id: building.id, type: building.type, state: building.state, cell: building.cell, progress: Math.round((building.progress / Math.max(1, building.buildTicks)) * 100) })),
-    attackFronts: summary.attacks.map((attack) => ({ id: attack.id, attacker: attack.attacker, defender: attack.defender, targetCell: attack.targetCell, frontCell: attack.frontCell, commitment: attack.commitment, committedPopulation: Math.round(attack.troops) })),
+    attackFronts: summary.attacks.map((attack) => ({ id: attack.id, attacker: attack.attacker, defender: attack.defender, targetCell: attack.targetCell, frontCell: attack.frontCell, commitment: attack.commitment, initialPopulation: attack.initialTroops, committedPopulation: Math.round(attack.troops), capturedCells: attack.capturedCells, retreating: attack.retreating })),
     encirclements: summary.encirclements.map((status) => ({ owner: status.owner, surrounder: status.surrounder, state: status.state, secondsToActive: Math.max(0, (status.activationTick - summary.tick) / 10), defenseMultiplier: status.defenseMultiplier, suppliedByPort: status.suppliedByPort })),
     projectiles: summary.missiles.map((missile) => ({ id: missile.id, kind: missile.kind, owner: missile.owner, targetCell: missile.targetCell, secondsToImpact: Math.max(0, (missile.impactTick - summary.tick) / 10) })),
-    navalExpeditions: summary.navalExpeditions.map((expedition) => ({ id: expedition.id, owner: expedition.owner, sourceCell: expedition.sourceCell, targetCell: expedition.targetCell, committedPopulation: expedition.committedPopulation, secondsToLanding: Math.max(0, (expedition.arrivalTick - summary.tick) / 10) })),
+    navalExpeditions: summary.navalExpeditions.map((expedition) => ({ id: expedition.id, owner: expedition.owner, sourceCell: expedition.sourceCell, targetCell: expedition.targetCell, committedPopulation: expedition.committedPopulation, retreating: expedition.retreating, secondsToContact: Math.max(0, ((expedition.retreating ? expedition.retreatArrivalTick : expedition.arrivalTick) - summary.tick) / 10) })),
+    tradeShips: summary.tradeShips.map((ship) => ({ id: ship.id, owner: ship.owner, partner: ship.partner, cargo: ship.cargo, secondsToPort: Math.max(0, (ship.arrivalTick - summary.tick) / 10) })),
+    warships: summary.warships.map((ship) => ({ id: ship.id, owner: ship.owner, health: Math.round(ship.health), state: ship.state, targetType: ship.targetType, targetId: ship.targetId })),
+    ownershipShadersVisible: globe.isOwnershipVisible(),
     falloutCellCount: summary.falloutCells.length,
     recentEvents: summary.events.slice(-6).map((event) => event.message),
     winner: summary.winner,
@@ -146,6 +154,13 @@ window.render_game_to_text = (): string => {
 window.__globalNations = { simulation, globe, start: startGame };
 
 window.addEventListener("keydown", (event) => {
+  const tag = (event.target as HTMLElement | null)?.tagName;
+  if (event.code === "Space" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+    event.preventDefault();
+    ui.toggleOwnership();
+    refresh(true);
+    return;
+  }
   if (event.key.toLowerCase() === "f") {
     if (document.fullscreenElement) void document.exitFullscreen();
     else void document.documentElement.requestFullscreen();

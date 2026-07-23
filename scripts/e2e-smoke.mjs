@@ -63,6 +63,8 @@ await page.evaluate(() => {
   const { simulation } = window.__globalNations;
   for (let i = 0; i < 4; i += 1) simulation.command({ type: "dev_era" });
   simulation.command({ type: "dev_resources" });
+  simulation.command({ type: "research", techId: "modern-0" });
+  simulation.command({ type: "research", techId: "modern-1" });
   const player = simulation.nations[0];
   const owned = simulation.world.landCells.filter((cell) => simulation.owner[cell] === player.id && !simulation.buildings.some((building) => building.cell === cell));
   simulation.command({ type: "build", cell: owned[0], building: "silo" });
@@ -72,6 +74,31 @@ await page.evaluate(() => {
 const strategicBuildings = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (!strategicBuildings.buildings.some((building) => building.type === "silo" && building.state === "completed")) throw new Error("Missile Silo did not complete");
 if (!strategicBuildings.buildings.some((building) => building.type === "sam" && building.state === "completed")) throw new Error("SAM Battery did not complete");
+
+const portCell = await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  const coastal = simulation.world.landCells.find((cell) => {
+    if (simulation.buildings.some((building) => building.cell === cell)) return false;
+    const x = cell % simulation.world.width;
+    const y = Math.floor(cell / simulation.world.width);
+    const adjacent = [y * simulation.world.width + ((x - 1 + simulation.world.width) % simulation.world.width), y * simulation.world.width + ((x + 1) % simulation.world.width)];
+    if (y > 0) adjacent.push((y - 1) * simulation.world.width + x);
+    if (y < simulation.world.height - 1) adjacent.push((y + 1) * simulation.world.width + x);
+    return adjacent.some((next) => simulation.world.terrain[next] === 0);
+  });
+  if (coastal === undefined) throw new Error("No coastal Port site");
+  simulation.owner[coastal] = 1;
+  if (!simulation.command({ type: "build", cell: coastal, building: "port" })) throw new Error(simulation.commandFailure());
+  window.advanceTime(61000);
+  simulation.setSelectedCell(coastal);
+  globe.focusCell(coastal, 5.8);
+  return coastal;
+});
+await page.waitForTimeout(100);
+await page.click('[data-action="build-warship"]');
+const navalBuildings = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (!navalBuildings.buildings.some((building) => building.type === "port" && building.cell === portCell && building.state === "completed")) throw new Error("Port did not complete");
+if (!navalBuildings.warships.some((ship) => ship.owner === 1)) throw new Error("Port Warship control failed");
 
 await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;
@@ -139,4 +166,4 @@ await page.screenshot({ path: shot("build-panel.png") });
 
 if (errors.length) throw new Error(`Browser console errors:\n${errors.join("\n")}`);
 await browser.close();
-console.log(JSON.stringify({ opening, uiConstruction, uiResearch, construction, completed, strategicBuildings, flight, fallout, interceptionFlight, interception, saveLoad, errors }, null, 2));
+console.log(JSON.stringify({ opening, uiConstruction, uiResearch, construction, completed, strategicBuildings, navalBuildings, flight, fallout, interceptionFlight, interception, saveLoad, errors }, null, 2));

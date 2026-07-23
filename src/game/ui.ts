@@ -1,6 +1,7 @@
 import { BUILDINGS, ERA_ORDER, TECHS, TERRAIN_INFO } from "./data";
 import type { RoomSimulation } from "./simulation";
 import { TerrainKind, type BuildingType, type GameConfig, type GameSummary, type MissileKind, type WorldData } from "./types";
+import { neighbors } from "./world";
 
 type Panel = "build" | "tech" | "diplomacy" | "strategic" | "help" | null;
 type PendingAction =
@@ -15,6 +16,8 @@ const PRESETS = {
   full: { aiCount: 99, tribeCount: 200, difficulty: "standard", tutorial: false },
   custom: { aiCount: 15, tribeCount: 80, difficulty: "standard", tutorial: false },
 } as const;
+const ERA_UPGRADE_COST = [0, 180, 360, 600, 900];
+const ERA_UPGRADE_SECONDS = [0, 30, 45, 60, 90];
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[character]!);
@@ -33,9 +36,13 @@ export class GameUI {
   private startHandler: (config: GameConfig) => void = () => undefined;
   private resumeHandler: () => void = () => undefined;
   private focusHandler: (cell: number) => void = () => undefined;
+  private overlayHandler: () => boolean = () => true;
   private attackCommitment = 0.35;
   private lastRenderKey = "";
   private lastPanelRenderKey = "";
+  private radialCell = -1;
+  private seenThreats = new Set<string>();
+  private threatFlashTimer = 0;
 
   constructor(private readonly root: HTMLElement, private readonly simulation: RoomSimulation, private readonly world: WorldData) {
     this.root.innerHTML = `
@@ -81,7 +88,7 @@ export class GameUI {
             <div class="brief-stat"><strong>70%</strong><span>Land required for a territorial victory</span></div>
             <div class="brief-stat"><strong>5 eras</strong><span>Progress from Ancient to Space</span></div>
             <div class="brief-stat"><strong>2 paths</strong><span>Dominate Earth or establish Mars Base</span></div>
-            <div class="terrain-legend"><small>Terrain matters</small><div><i style="--terrain:#73965a"></i>Grassland <b>1×</b></div><div><i style="--terrain:#c9aa6c"></i>Desert <b>1.25×</b></div><div><i style="--terrain:#716b66"></i>Mountain <b>2×</b></div><div><i style="--terrain:#dbe9eb"></i>Snow <b>5×</b></div></div>
+            <div class="terrain-legend"><small>Terrain matters</small><div><i style="--terrain:#73965a"></i>Grassland <b>1×</b></div><div><i style="--terrain:#d8bb56"></i>Desert <b>1.25×</b></div><div><i style="--terrain:#716b66"></i>Mountain <b>2×</b></div><div><i style="--terrain:#dbe9eb"></i>Snow <b>5×</b></div></div>
           </aside>
         </div>
         <footer class="setup-footer"><span>Original strategy prototype</span><span>Left: inspect · Right: command · Wheel: zoom · F: fullscreen</span></footer>
@@ -90,13 +97,13 @@ export class GameUI {
       <section id="hud" class="hud hidden">
         <header class="topbar glass-panel">
           <div class="mini-brand">GN</div>
-          <div class="nation-chip"><span id="hud-emblem">✦</span><div><strong id="hud-name">Nation</strong><small id="hud-era">Ancient Era</small></div></div>
+          <button class="nation-chip" data-action="focus-self" title="Focus your Capital"><span id="hud-emblem">✦</span><div><strong id="hud-name">Nation</strong><small id="hud-era">Ancient Era</small></div></button>
           <div class="resource"><small>Population</small><strong id="hud-pop">0</strong><span id="hud-cap">/ 0</span></div>
           <div class="resource"><small>Treasury</small><strong id="hud-money">0</strong><span>¤</span></div>
           <div class="resource"><small>Research</small><strong id="hud-research">0</strong><span>RP</span></div>
           <div class="resource"><small>Land</small><strong id="hud-land">0%</strong><span>of Earth</span></div>
           <div class="time-controls"><button data-speed="0" title="Pause">Ⅱ</button><button data-speed="1" class="active">1×</button><button data-speed="2">2×</button><button data-speed="4">4×</button></div>
-          <button data-action="save" class="icon-button" title="Save">▣</button><button data-action="fullscreen" class="icon-button" title="Fullscreen">⛶</button>
+          <button data-action="toggle-overlays" class="icon-button overlay-toggle active" title="Toggle nation shaders (Space)">◐</button><button data-action="save" class="icon-button" title="Save">▣</button><button data-action="fullscreen" class="icon-button" title="Fullscreen">⛶</button>
         </header>
 
         <div id="spawn-banner" class="spawn-banner glass-panel hidden"><div><span>CAPITAL RESERVATION</span><strong id="spawn-time">20.0</strong></div><p>Click valid land to move your Capital. Snow and ocean are unavailable.</p><button data-action="confirm-spawn">Confirm Capital</button></div>
@@ -112,11 +119,14 @@ export class GameUI {
         </nav>
 
         <div class="attack-control glass-panel"><div><span>Attack force</span><strong id="attack-output">35%</strong></div><input id="attack-population" aria-label="Attack population percentage" type="range" min="1" max="99" step="1" value="35"><small>Left-click to inspect · right-click to commit 1–99%</small></div>
+        <section id="threat-panel" class="threat-panel glass-panel hidden"></section>
 
         <aside id="inspector" class="inspector glass-panel"></aside>
         <section id="panel" class="game-panel glass-panel hidden"></section>
+        <section id="radial-menu" class="radial-menu hidden" aria-label="Territory commands"></section>
         <section id="tutorial-card" class="tutorial-card glass-panel hidden"></section>
         <section id="event-feed" class="event-feed"></section>
+        <div id="threat-flash" class="threat-flash"></div>
         <div id="action-toast" class="action-toast hidden"></div>
         <div id="end-screen" class="end-screen hidden"><div class="glass-panel"><p class="eyebrow">Match concluded</p><h2 id="end-title">Victory</h2><p id="end-copy"></p><button data-action="new-game" class="launch-button">Return to menu</button></div></div>
       </section>
@@ -128,6 +138,7 @@ export class GameUI {
   onStart(handler: (config: GameConfig) => void): void { this.startHandler = handler; }
   onResume(handler: () => void): void { this.resumeHandler = handler; }
   onFocus(handler: (cell: number) => void): void { this.focusHandler = handler; }
+  onToggleOwnership(handler: () => boolean): void { this.overlayHandler = handler; }
 
   private bindEvents(): void {
     this.root.addEventListener("click", (event) => {
@@ -152,6 +163,10 @@ export class GameUI {
         this.simulation.setPaused(speed === 0);
         if (speed > 0) this.simulation.setSpeed(speed);
         this.root.querySelectorAll("[data-speed]").forEach((element) => element.classList.toggle("active", element === target));
+        return;
+      }
+      if (target.dataset.radialAction) {
+        this.executeRadialAction(target.dataset.radialAction, Number(target.dataset.cell), Number(target.dataset.nation));
         return;
       }
       if (target.dataset.reason) {
@@ -195,8 +210,28 @@ export class GameUI {
         this.simulation.save();
         this.showToast("Match saved locally.");
       } else if (action === "fullscreen") this.toggleFullscreen();
-      else if (action === "stop-attacks") this.simulation.command({ type: "stop_attacks" });
+      else if (action === "stop-attacks") {
+        const success = this.simulation.command({ type: "stop_attacks" });
+        this.showToast(success ? "All attack fronts are retreating; survivors returned." : this.simulation.commandFailure(), !success);
+      }
+      else if (action === "retreat-attack") {
+        const success = this.simulation.command({ type: "retreat_attack", attackId: Number(target.dataset.attackId) });
+        this.showToast(success ? "Front retreated; surviving troops returned." : this.simulation.commandFailure(), !success);
+      }
+      else if (action === "retreat-fleet") {
+        const success = this.simulation.command({ type: "retreat_fleet", expeditionId: Number(target.dataset.expeditionId) });
+        this.showToast(success ? "Fleet ordered home." : this.simulation.commandFailure(), !success);
+      }
+      else if (action === "build-warship") {
+        const success = this.simulation.command({ type: "build_warship", portId: Number(target.dataset.portId) });
+        this.showToast(success ? "Warship commissioned." : this.simulation.commandFailure(), !success);
+      }
       else if (action === "repair") this.simulation.command({ type: "repair", buildingId: Number(target.dataset.buildingId) });
+      else if (action === "upgrade-era") {
+        const success = this.simulation.command({ type: "upgrade_era" });
+        this.showToast(success ? "Era transition started." : this.simulation.commandFailure(), !success);
+        this.renderPanel();
+      }
       else if (action === "dev-resources") this.simulation.command({ type: "dev_resources" });
       else if (action === "dev-era") this.simulation.command({ type: "dev_era" });
       else if (action === "mars") {
@@ -204,6 +239,11 @@ export class GameUI {
         this.panel = null;
         this.showToast("Select owned land for the Mars Base launch complex.");
       } else if (action === "focus") this.focusHandler(Number(target.dataset.cell));
+      else if (action === "focus-self") {
+        const capital = this.simulation.nations[this.simulation.playerId - 1]?.capital ?? -1;
+        if (capital >= 0) this.focusHandler(capital);
+      }
+      else if (action === "toggle-overlays") this.toggleOwnership();
       else if (action === "new-game") window.location.reload();
       else if (action === "close-panel") {
         this.panel = null;
@@ -278,49 +318,89 @@ export class GameUI {
     return true;
   }
 
-  handleCommandCell(cell: number): boolean {
+  handleCommandCell(cell: number, clientX: number, clientY: number): boolean {
     if (this.simulation.mode !== "playing") return false;
     this.simulation.setSelectedCell(cell);
     if (this.world.terrain[cell] === TerrainKind.Ocean) {
-      this.showToast("Water cannot be claimed. Right-click coastal land to launch a fleet.", true);
+      this.closeRadialMenu();
+      this.showToast("Water cannot be claimed. Right-click coastal land for fleet commands.", true);
       return true;
     }
-    if (this.simulation.owner[cell] === this.simulation.playerId) {
-      this.showToast("That territory already belongs to your nation.", true);
-      return true;
-    }
-    const pending = this.pending;
-    if (pending?.type === "build") {
+    if (this.pending?.type === "build") {
       this.showToast("Buildings are placed with left-click on empty owned land.", true);
       return true;
     }
-    let order: "attack" | "fleet" | "missile";
-    if (pending?.type === "attack") order = "attack";
-    else if (pending?.type === "fleet") order = "fleet";
-    else if (pending?.type === "missile") order = "missile";
-    else order = this.simulation.canAttackByLand(this.simulation.playerId, cell) ? "attack" : "fleet";
-    const pendingMissile = pending?.type === "missile" ? pending.missile : "atomic";
-    const success = order === "attack"
-      ? this.simulation.command({ type: "attack", cell, commitment: this.attackCommitment })
-      : order === "fleet"
-        ? this.simulation.command({ type: "naval_attack", cell, commitment: this.attackCommitment })
-        : this.simulation.command({ type: "launch", cell, missile: pendingMissile });
-    this.showToast(
-      success
-        ? order === "fleet"
-          ? `Fleet launched with ${Math.round(this.attackCommitment * 100)}% population.`
-          : order === "attack"
-            ? `Attack ordered with ${Math.round(this.attackCommitment * 100)}% population.`
-            : "Strategic launch sequence started."
-        : this.simulation.commandFailure() || "That order is not valid here.",
-      !success,
-    );
-    if (success) this.pending = null;
+    this.radialCell = cell;
+    const menu = this.root.querySelector<HTMLElement>("#radial-menu")!;
+    const ownerId = this.simulation.owner[cell];
+    const owner = this.simulation.nations[ownerId - 1];
+    const player = this.simulation.nations[this.simulation.playerId - 1];
+    const coastal = neighbors(cell, this.world).some((next) => this.world.terrain[next] === TerrainKind.Ocean);
+    const buttons: string[] = [];
+    if (ownerId !== this.simulation.playerId) {
+      buttons.push(`<button data-radial-action="attack" data-cell="${cell}" data-nation="${ownerId}"><b>⚔</b><span>Attack</span></button>`);
+      if (coastal) buttons.push(`<button data-radial-action="fleet" data-cell="${cell}" data-nation="${ownerId}"><b>≋</b><span>Fleet</span></button>`);
+      if (owner && owner.kind !== "tribe") {
+        const allied = Boolean(player?.allies.includes(owner.id));
+        buttons.push(`<button data-radial-action="${allied ? "betray" : "ally"}" data-cell="${cell}" data-nation="${owner.id}"><b>${allied ? "⚡" : "◇"}</b><span>${allied ? "Betray" : "Ally"}</span></button>`);
+        buttons.push(`<button data-radial-action="trade" data-cell="${cell}" data-nation="${owner.id}"><b>¤</b><span>Trade</span></button>`);
+      }
+      if (this.pending?.type === "missile") buttons.push(`<button class="danger" data-radial-action="missile" data-cell="${cell}" data-nation="${ownerId}"><b>△</b><span>${this.pending.missile.toUpperCase()}</span></button>`);
+    } else {
+      const port = this.simulation.buildings.find((building) => building.cell === cell && building.owner === player?.id && building.type === "port" && building.state === "completed");
+      if (port) buttons.push(`<button data-radial-action="warship" data-cell="${cell}" data-nation="${ownerId}" data-port-id="${port.id}"><b>▰</b><span>Warship</span></button>`);
+      buttons.push(`<button data-radial-action="inspect" data-cell="${cell}" data-nation="${ownerId}"><b>◎</b><span>Inspect</span></button>`);
+    }
+    buttons.push(`<button class="radial-close" data-radial-action="close" data-cell="${cell}" data-nation="${ownerId}"><b>×</b><span>Close</span></button>`);
+    menu.innerHTML = `<div class="radial-title">${escapeHtml(owner?.name ?? "Unclaimed land")}${coastal ? " · Coast" : ""}</div><div class="radial-actions">${buttons.join("")}</div>`;
+    menu.style.left = `${Math.max(104, Math.min(window.innerWidth - 104, clientX))}px`;
+    menu.style.top = `${Math.max(104, Math.min(window.innerHeight - 104, clientY))}px`;
+    menu.classList.remove("hidden");
     return true;
+  }
+
+  private executeRadialAction(action: string, cell: number, nationId: number): void {
+    if (action === "close" || action === "inspect") {
+      this.closeRadialMenu();
+      return;
+    }
+    let success = false;
+    let successText = "";
+    if (action === "attack") {
+      success = this.simulation.command({ type: "attack", cell, commitment: this.attackCommitment });
+      successText = `Independent front opened with ${Math.round(this.attackCommitment * 100)}% of available population.`;
+    } else if (action === "fleet") {
+      success = this.simulation.command({ type: "naval_attack", cell, commitment: this.attackCommitment });
+      successText = `Invasion fleet launched with ${Math.round(this.attackCommitment * 100)}% of available population.`;
+    } else if (action === "ally" || action === "betray" || action === "trade") {
+      success = this.simulation.command({ type: "diplomacy", nationId, action: action === "ally" ? "alliance" : action === "trade" ? "trade" : "break" });
+      successText = action === "ally" ? "Alliance formed." : action === "trade" ? "Trade agreement opened." : "Agreements broken.";
+    } else if (action === "missile" && this.pending?.type === "missile") {
+      success = this.simulation.command({ type: "launch", cell, missile: this.pending.missile });
+      successText = "Strategic launch sequence started.";
+    } else if (action === "warship") {
+      const port = this.simulation.buildings.find((building) => building.cell === cell && building.type === "port" && building.owner === this.simulation.playerId);
+      success = Boolean(port) && this.simulation.command({ type: "build_warship", portId: port?.id ?? -1 });
+      successText = "Warship commissioned from this Port.";
+    }
+    this.showToast(success ? successText : this.simulation.commandFailure() || "That command is unavailable here.", !success);
+    if (success) this.pending = null;
+    this.closeRadialMenu();
+  }
+
+  private closeRadialMenu(): void {
+    this.radialCell = -1;
+    this.root.querySelector("#radial-menu")?.classList.add("hidden");
   }
 
   attackFraction(): number {
     return this.attackCommitment;
+  }
+
+  toggleOwnership(): void {
+    const visible = this.overlayHandler();
+    this.root.querySelector("[data-action='toggle-overlays']")?.classList.toggle("active", visible);
+    this.showToast(visible ? "Nation shaders visible." : "Nation shaders hidden · terrain view.");
   }
 
   private showToast(message: string, danger = false): void {
@@ -341,23 +421,32 @@ export class GameUI {
     const player = this.simulation.nations[this.simulation.playerId - 1];
     const close = `<button class="panel-close" data-action="close-panel">×</button>`;
     if (this.panel === "build") {
-      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Nation building</p><h2>Construction</h2><span>Treasury: ${Math.floor(player?.money ?? 0).toLocaleString()} ¤ · choose a building, then left-click empty owned land.</span></div><div class="card-list">${Object.values(BUILDINGS).filter((item) => item.type !== "mars").map((item) => {
+      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Nation building</p><h2>Construction</h2><span>Treasury: ${Math.floor(player?.money ?? 0).toLocaleString()} ¤ · choose a building, then left-click empty owned land.</span></div><div class="card-list">${Object.values(BUILDINGS).filter((item) => item.type !== "mars" && item.type !== "capital").map((item) => {
         const locked = ERA_ORDER.indexOf(player?.era ?? "Ancient") < ERA_ORDER.indexOf(item.era);
         const reason = locked ? `Unlocks in the ${item.era} Era.` : (player?.money ?? 0) < item.cost ? `Need ${Math.ceil(item.cost - (player?.money ?? 0)).toLocaleString()} more ¤.` : "";
         return `<button class="system-card ${reason ? "unavailable" : ""}" data-building="${item.type}" ${reason ? `data-reason="${escapeHtml(reason)}"` : ""}><i>${item.icon}</i><div><strong>${item.name}${item.wonder ? " · Wonder" : ""}</strong><small>${item.description}</small><span>${item.cost.toLocaleString()} ¤ · ${item.buildSeconds}s · ${item.era}${reason ? ` · ${escapeHtml(reason)}` : ""}</span></div></button>`;
       }).join("")}</div>`;
     } else if (this.panel === "tech") {
-      const available = TECHS.filter((tech) => tech.era === player?.era);
-      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">${escapeHtml(player?.era ?? "Ancient")} Era</p><h2>Technology</h2><span>Available: ${Math.floor(player?.research ?? 0)} RP · research three technologies to advance.</span></div><div class="tech-grid">${available.map((tech) => {
+      const currentEraIndex = ERA_ORDER.indexOf(player?.era ?? "Ancient");
+      const available = TECHS.filter((tech) => ERA_ORDER.indexOf(tech.era) <= currentEraIndex);
+      const currentEraResearch = player?.techs.filter((id) => TECHS.find((tech) => tech.id === id)?.era === player.era).length ?? 0;
+      const nextEra = ERA_ORDER[currentEraIndex + 1];
+      const upgradeProgress = player?.eraUpgradeTarget && player.eraUpgradeStartedTick !== undefined && player.eraUpgradeCompleteTick !== undefined
+        ? Math.max(0, Math.min(100, ((this.simulation.tick - player.eraUpgradeStartedTick) / Math.max(1, player.eraUpgradeCompleteTick - player.eraUpgradeStartedTick)) * 100))
+        : 0;
+      const upgradeCard = nextEra
+        ? `<div class="era-upgrade"><div><small>Next age</small><strong>${nextEra} Era</strong><span>${player?.eraUpgradeTarget ? `${upgradeProgress.toFixed(0)}% · ${Math.max(0, ((player.eraUpgradeCompleteTick ?? 0) - this.simulation.tick) / 10).toFixed(1)}s remaining` : `${currentEraResearch}/3 current-era techs · ${ERA_UPGRADE_COST[currentEraIndex + 1]} RP · ${ERA_UPGRADE_SECONDS[currentEraIndex + 1]}s`}</span></div><button data-action="upgrade-era" ${player?.eraUpgradeTarget ? "disabled" : ""}>${player?.eraUpgradeTarget ? "Upgrading…" : "Begin upgrade"}</button></div>`
+        : `<div class="era-upgrade complete"><div><small>Final age</small><strong>Space Era reached</strong><span>All previously unlocked research remains available.</span></div></div>`;
+      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">${escapeHtml(player?.era ?? "Ancient")} Era</p><h2>Technology</h2><span>Available: ${Math.floor(player?.research ?? 0)} RP · older Era technology remains researchable.</span></div>${upgradeCard}<div class="tech-grid">${available.map((tech) => {
         const done = player?.techs.includes(tech.id);
         const reason = !done && (player?.research ?? 0) < tech.cost ? `Need ${Math.ceil(tech.cost - (player?.research ?? 0))} more RP.` : "";
-        return `<button class="tech-card ${done ? "done" : ""} ${reason ? "unavailable" : ""}" data-tech="${tech.id}" ${done ? "disabled" : ""} ${reason ? `data-reason="${escapeHtml(reason)}"` : ""}><strong>${tech.name}</strong><small>${tech.description}</small><span>${done ? "Researched" : `${tech.cost} RP${reason ? ` · ${escapeHtml(reason)}` : ""}`}</span></button>`;
+        return `<button class="tech-card ${done ? "done" : ""} ${reason ? "unavailable" : ""}" data-tech="${tech.id}" ${done ? "disabled" : ""} ${reason ? `data-reason="${escapeHtml(reason)}"` : ""}><em>${tech.era}</em><strong>${tech.name}</strong><small>${tech.description}</small><span>${done ? "Researched" : `${tech.cost} RP${reason ? ` · ${escapeHtml(reason)}` : ""}`}</span></button>`;
       }).join("")}</div>${this.simulation.config.devMode ? `<div class="dev-row"><button data-action="dev-resources">+ Resources</button><button data-action="dev-era">Advance era</button></div>` : ""}`;
     } else if (this.panel === "diplomacy") {
       const target = this.simulation.nations[this.simulation.selectedNation - 1];
       panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Foreign affairs</p><h2>Diplomacy</h2><span>${target && target.id !== player?.id ? `Selected: ${escapeHtml(target.name)}` : "Select another full nation on the globe."}</span></div>${target && target.id !== player?.id && target.kind !== "tribe" ? `<div class="diplomacy-actions"><button data-diplomacy="trade" data-nation="${target.id}">Open trade</button><button data-diplomacy="alliance" data-nation="${target.id}">Offer alliance</button><button data-diplomacy="break" data-nation="${target.id}" class="danger-button">Break agreements</button></div>` : ""}`;
     } else if (this.panel === "strategic") {
-      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Modern & Space eras</p><h2>Strategic command</h2><span>Missiles require a completed Silo. SAMs intercept automatically.</span></div><div class="weapon-list"><button data-missile="atomic"><i>△</i><div><strong>Atomic missile</strong><small>150 km blast · 90s fallout</small><span>6,000 ¤</span></div></button><button data-missile="hydrogen"><i>▲</i><div><strong>Hydrogen missile</strong><small>300 km blast · 150s fallout</small><span>12,000 ¤</span></div></button><button data-missile="mirv"><i>✣</i><div><strong>MIRV</strong><small>Five independent warheads</small><span>21,000 ¤</span></div></button></div><button class="mars-button" data-action="mars"><span>◉</span><div><strong>Begin Mars Base project</strong><small>Requires Mars Habitation · 300 seconds · 18,000 ¤</small></div></button>`;
+      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Modern & Space eras</p><h2>Strategic command</h2><span>Missiles require a completed Silo. SAMs intercept automatically.</span></div><div class="weapon-list"><button data-missile="atomic"><i>△</i><div><strong>Atomic missile</strong><small>150 km blast · 90s fallout</small><span>6,000 ¤</span></div></button><button data-missile="hydrogen"><i>▲</i><div><strong>Hydrogen missile</strong><small>300 km blast · 90s fallout</small><span>12,000 ¤</span></div></button><button data-missile="mirv"><i>✣</i><div><strong>MIRV</strong><small>Five warheads · 90s fallout</small><span>21,000 ¤</span></div></button></div><button class="mars-button" data-action="mars"><span>◉</span><div><strong>Begin Mars Base project</strong><small>Requires Mars Habitation · 300 seconds · 18,000 ¤</small></div></button>`;
     } else {
       panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Field guide</p><h2>Commanding your nation</h2></div><div class="guide-list"><article><b>01</b><div><strong>Select, then command</strong><p>Left-click to inspect any territory. Right-click neutral, tribal, or enemy land to attack with the force shown on the slider.</p></div></article><article><b>02</b><div><strong>Cross the oceans</strong><p>Right-click distant coastal land to send a fleet automatically, or choose Fleet first. Fleets launch from your nearest coastline or completed Port.</p></div></article><article><b>03</b><div><strong>Complete encirclements</strong><p>Surround one connected enemy pocket for 10 seconds to reduce its final defense to 10%. A working Port preserves coastal supply.</p></div></article><article><b>04</b><div><strong>Win Earth or Mars</strong><p>Control 70% of land or finish the five-minute Mars Base project.</p></div></article></div>`;
     }
@@ -366,7 +455,7 @@ export class GameUI {
 
   private panelRenderKey(): string {
     const player = this.simulation.nations[this.simulation.playerId - 1];
-    return `${this.panel}:${player?.era}:${player?.techs.join(",")}:${this.simulation.selectedNation}:${this.simulation.buildings.length}`;
+    return `${this.panel}:${player?.era}:${player?.eraUpgradeTarget ?? ""}:${player?.techs.join(",")}:${Math.floor(player?.research ?? 0)}:${Math.floor(player?.money ?? 0)}:${this.simulation.selectedNation}:${this.simulation.buildings.length}:${Math.floor(this.simulation.tick / 10)}`;
   }
 
   update(summary: GameSummary): void {
@@ -391,6 +480,7 @@ export class GameUI {
       this.renderInspector(summary);
       this.renderEvents(summary);
       this.renderTutorial(summary);
+      this.renderThreats(summary);
     }
     if (this.panel && this.panelRenderKey() !== this.lastPanelRenderKey) this.renderPanel();
     const end = this.root.querySelector<HTMLElement>("#end-screen")!;
@@ -419,11 +509,52 @@ export class GameUI {
       <div class="inspector-stats"><span><small>Attack loss</small><b>${terrain.attackLoss}×</b></span><span><small>Era</small><b>${owner?.era ?? "—"}</b></span><span><small>Land</small><b>${owner ? owner.land : "—"}</b></span></div>
       ${owner?.kind === "tribe" ? `<div class="status tribal">Tribal territory · early-era AI</div>` : ""}
       ${encirclement ? `<div class="status ${encirclement.state}">${encirclement.state === "active" ? "ENCIRCLED · DEFENSE 10%" : `Supply failing · ${Math.max(0, (encirclement.activationTick - summary.tick) / 10).toFixed(1)}s`}</div>` : ""}
-      ${fallout ? `<div class="status fallout">Unclaimable for ${Math.ceil((this.simulation.falloutUntil[cell] - summary.tick) / 10)}s</div>` : ""}
+      ${fallout ? `<div class="status fallout">Claimable at 20× losses · clears in ${Math.ceil((this.simulation.falloutUntil[cell] - summary.tick) / 10)}s</div>` : ""}
       ${terrain.name === "Ocean" ? `<div class="status ocean">Water cannot be claimed · use Fleet to land on a distant coast</div>` : ""}
-      ${buildings.map((building) => `<div class="building-line"><span>${BUILDINGS[building.type].icon}</span><div><strong>${BUILDINGS[building.type].name}</strong><small>${building.state}${building.state === "constructing" ? ` · ${Math.floor((building.progress / building.buildTicks) * 100)}%` : ""}</small></div>${building.state === "damaged" && building.owner === summary.playerId ? `<button data-action="repair" data-building-id="${building.id}">Repair</button>` : ""}</div>`).join("")}
-      ${summary.attacks.some((attack) => attack.attacker === summary.playerId) ? `<button class="stop-button" data-action="stop-attacks">Stop all attack fronts</button>` : ""}
+      ${buildings.map((building) => `<div class="building-line"><span>${BUILDINGS[building.type].icon}</span><div><strong>${BUILDINGS[building.type].name}</strong><small>${building.state}${building.state === "constructing" ? ` · ${Math.floor((building.progress / building.buildTicks) * 100)}%` : ""}</small></div>${building.state === "damaged" && building.owner === summary.playerId ? `<button data-action="repair" data-building-id="${building.id}">Repair</button>` : building.type === "port" && building.state === "completed" && building.owner === summary.playerId ? `<button data-action="build-warship" data-port-id="${building.id}">Warship</button>` : ""}</div>`).join("")}
+      ${summary.attacks.filter((attack) => attack.attacker === summary.playerId).map((attack) => `<div class="front-line"><span>Front ${attack.id}</span><b>${compact(attack.troops)}</b><button data-action="retreat-attack" data-attack-id="${attack.id}">Retreat</button></div>`).join("")}
+      ${summary.attacks.some((attack) => attack.attacker === summary.playerId) ? `<button class="stop-button" data-action="stop-attacks">Stop & retreat all attack fronts</button>` : ""}
       ${owner?.capital !== undefined && owner.capital >= 0 ? `<button class="focus-button" data-action="focus" data-cell="${owner.capital}">Focus Capital Building</button>` : ""}`;
+  }
+
+  private renderThreats(summary: GameSummary): void {
+    const panel = this.root.querySelector<HTMLElement>("#threat-panel")!;
+    const playerId = summary.playerId;
+    const rows: string[] = [];
+    const currentThreats = new Set<string>();
+    for (const attack of summary.attacks.filter((front) => front.defender === playerId)) {
+      const key = `attack:${attack.id}`;
+      currentThreats.add(key);
+      rows.push(`<div class="threat-row"><i>⚔</i><span><b>${escapeHtml(summary.nations[attack.attacker - 1]?.name ?? "Unknown nation")}</b><small>Land attack · ${Math.round(attack.troops).toLocaleString()} population</small></span></div>`);
+    }
+    for (const fleet of summary.navalExpeditions.filter((expedition) => this.simulation.owner[expedition.targetCell] === playerId && expedition.owner !== playerId)) {
+      const key = `fleet:${fleet.id}`;
+      currentThreats.add(key);
+      const timerTick = fleet.retreating ? fleet.retreatArrivalTick : fleet.arrivalTick;
+      rows.push(`<div class="threat-row"><i>≋</i><span><b>${escapeHtml(summary.nations[fleet.owner - 1]?.name ?? "Unknown nation")}</b><small>Invasion fleet · ${Math.round(fleet.committedPopulation).toLocaleString()} · ${Math.max(0, (timerTick - summary.tick) / 10).toFixed(1)}s</small></span></div>`);
+    }
+    for (const missile of summary.missiles.filter((projectile) => projectile.kind !== "interceptor" && this.simulation.owner[projectile.targetCell] === playerId && projectile.owner !== playerId)) {
+      const key = `missile:${missile.id}`;
+      currentThreats.add(key);
+      rows.push(`<div class="threat-row danger"><i>△</i><span><b>${escapeHtml(summary.nations[missile.owner - 1]?.name ?? "Unknown nation")}</b><small>${missile.kind.toUpperCase()} missile · ${Math.max(0, (missile.impactTick - summary.tick) / 10).toFixed(1)}s to impact</small></span></div>`);
+    }
+    for (const fleet of summary.navalExpeditions.filter((expedition) => expedition.owner === playerId)) {
+      rows.push(`<div class="threat-row outgoing"><i>≋</i><span><b>${fleet.retreating ? "Returning fleet" : "Your invasion fleet"}</b><small>${Math.round(fleet.committedPopulation).toLocaleString()} population · ${Math.max(0, ((fleet.retreating ? fleet.retreatArrivalTick : fleet.arrivalTick) - summary.tick) / 10).toFixed(1)}s</small></span>${fleet.retreating ? "" : `<button data-action="retreat-fleet" data-expedition-id="${fleet.id}">Return</button>`}</div>`);
+    }
+    const newThreat = [...currentThreats].some((key) => !this.seenThreats.has(key));
+    if (newThreat) this.flashThreat();
+    for (const key of currentThreats) this.seenThreats.add(key);
+    panel.innerHTML = rows.length ? `<header>Active threats & fleets</header>${rows.join("")}` : "";
+    panel.classList.toggle("hidden", rows.length === 0);
+  }
+
+  private flashThreat(): void {
+    const flash = this.root.querySelector<HTMLElement>("#threat-flash")!;
+    flash.classList.remove("active");
+    void flash.offsetWidth;
+    flash.classList.add("active");
+    window.clearTimeout(this.threatFlashTimer);
+    this.threatFlashTimer = window.setTimeout(() => flash.classList.remove("active"), 1700);
   }
 
   private renderEvents(summary: GameSummary): void {
@@ -446,7 +577,7 @@ export class GameUI {
       : step === 1
         ? ["Establish infrastructure", "Open Build and place a City on your territory. Construction progresses in real time."]
         : step === 2
-          ? ["Choose a technology", "Open Tech and research a technology. Three discoveries advance your era."]
+        ? ["Choose a technology", "Open Tech and research a technology. Three current-era discoveries unlock a timed, RP-funded Era upgrade."]
           : ["Command freely", "You know the foundations. Trade, encircle rivals, construct Wonders, and pursue Earth or Mars."];
     card.innerHTML = `<span class="tutorial-step">${step < 0 ? "READY" : `0${step + 1}`}</span><div><small>Foundations advisor</small><strong>${content[0]}</strong><p>${content[1]}</p></div>`;
   }

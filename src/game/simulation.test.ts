@@ -204,9 +204,31 @@ describe("land and naval expansion", () => {
     expect(simulation.attacks[0].commitment).toBe(0.01);
     expect(simulation.attacks[0].troops).toBe(100);
     expect(simulation.attacks[0].frontCell).toBe(target);
+    expect(player.population).toBe(9900);
     expect(simulation.command({ type: "attack", cell: target, commitment: 1 })).toBe(true);
-    expect(simulation.attacks[0].commitment).toBe(0.99);
-    expect(simulation.attacks[0].troops).toBe(9900);
+    expect(simulation.attacks).toHaveLength(2);
+    expect(simulation.attacks[1].commitment).toBe(0.99);
+    expect(simulation.attacks[1].troops).toBe(9801);
+    expect(player.population).toBe(99);
+  });
+
+  it("retreats every independent front and returns surviving troops with the withdrawal loss", () => {
+    const world = landWorld(6, 3);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Front Tester");
+    const source = 7;
+    simulation.nations.push(player);
+    simulation.owner[source] = player.id;
+    simulation.mode = "playing";
+
+    expect(simulation.command({ type: "attack", cell: 8, commitment: 0.2 })).toBe(true);
+    expect(simulation.command({ type: "attack", cell: 13, commitment: 0.25 })).toBe(true);
+    expect(simulation.summary().attacks).toHaveLength(2);
+    const populationAfterOrders = player.population;
+    const reserved = simulation.attacks.reduce((total, attack) => total + attack.troops, 0);
+    expect(simulation.command({ type: "stop_attacks" })).toBe(true);
+    expect(simulation.summary().attacks).toHaveLength(0);
+    expect(player.population).toBeCloseTo(populationAfterOrders + reserved * 0.75);
   });
 
   it("commits exactly 1% or 99% of available population to fleets", () => {
@@ -230,6 +252,119 @@ describe("land and naval expansion", () => {
     expect(simulation.owner[target]).toBe(1);
     expect(simulation.owner[water]).toBe(0);
     expect(simulation.summary().navalExpeditions).toHaveLength(0);
+  });
+
+  it("allows an invasion fleet to turn around and return survivors", () => {
+    const { simulation, target } = coastalSimulation();
+    expect(simulation.command({ type: "naval_attack", cell: target, commitment: 0.4 })).toBe(true);
+    simulation.step(20);
+    const fleet = simulation.navalExpeditions[0];
+    expect(simulation.command({ type: "retreat_fleet", expeditionId: fleet.id })).toBe(true);
+    expect(fleet.retreating).toBe(true);
+    simulation.step(fleet.retreatArrivalTick - simulation.tick);
+    expect(fleet.active).toBe(false);
+    expect(simulation.owner[target]).toBe(0);
+    expect(simulation.nations[0].population).toBeGreaterThanOrEqual(6000 + 4000 * 0.85);
+  });
+});
+
+describe("technology eras and Capitals", () => {
+  it("spawns a physical Capital at every founding location", () => {
+    const simulation = new RoomSimulation(landWorld(30, 18));
+    simulation.start({
+      seed: 9, aiCount: 2, tribeCount: 1, difficulty: "beginner", tutorial: false,
+      playerName: "Capital Tester", playerColor: "#48a8ff", devMode: true,
+    });
+    simulation.command({ type: "confirm_spawn" });
+    expect(simulation.buildings.filter((building) => building.type === "capital")).toHaveLength(4);
+    for (const founded of simulation.nations) {
+      expect(simulation.buildings.some((building) => building.type === "capital" && building.cell === founded.capital)).toBe(true);
+    }
+  });
+
+  it("charges RP and time for Era upgrades while preserving old research choices", () => {
+    const simulation = new RoomSimulation(landWorld(8, 4));
+    const player = nation(1, "human", "Scholar");
+    player.research = 1000;
+    simulation.nations.push(player);
+    simulation.mode = "playing";
+    for (const techId of ["ancient-0", "ancient-1", "ancient-2"]) expect(simulation.command({ type: "research", techId })).toBe(true);
+    const beforeUpgrade = player.research;
+    expect(simulation.command({ type: "upgrade_era" })).toBe(true);
+    expect(player.research).toBe(beforeUpgrade - 180);
+    expect(player.era).toBe("Ancient");
+    simulation.step(299);
+    expect(player.era).toBe("Ancient");
+    simulation.step(1);
+    expect(player.era).toBe("Medieval");
+    expect(simulation.command({ type: "research", techId: "ancient-3" })).toBe(true);
+  });
+});
+
+describe("fallout and Port fleets", () => {
+  it("allows immediate fallout capture with twenty times the neutral attack loss", () => {
+    const make = (fallout: boolean) => {
+      const world = landWorld(5, 3);
+      const simulation = new RoomSimulation(world);
+      const player = nation(1, "human", fallout ? "Fallout Force" : "Control Force");
+      player.population = 1000;
+      player.land = 1;
+      simulation.nations.push(player);
+      simulation.owner[7] = player.id;
+      if (fallout) simulation.falloutUntil[8] = 900;
+      simulation.mode = "playing";
+      expect(simulation.command({ type: "attack", cell: 8, commitment: 0.5 })).toBe(true);
+      simulation.step(1);
+      return simulation.attacks[0].troops;
+    };
+    const normalSurvivors = make(false);
+    const falloutSurvivors = make(true);
+    expect(normalSurvivors).toBeGreaterThan(falloutSurvivors);
+    expect(500 - falloutSurvivors).toBeCloseTo((500 - normalSurvivors) * 20);
+  });
+
+  it("builds Warships at Ports and pirates hostile automated trade ships", () => {
+    const width = 20;
+    const height = 5;
+    const terrain = new Uint8Array(width * height);
+    const elevation = new Uint8Array(width * height);
+    const portA = 2 * width + 2;
+    const portB = 2 * width + 4;
+    const portC = 2 * width + 6;
+    terrain[portA] = TerrainKind.Open;
+    terrain[portB] = TerrainKind.Open;
+    terrain[portC] = TerrainKind.Open;
+    elevation[portA] = 40;
+    elevation[portB] = 40;
+    elevation[portC] = 40;
+    const simulation = new RoomSimulation({ width, height, terrain, elevation, landCells: [portA, portB, portC] });
+    const a = nation(1, "human", "Corsairs");
+    const b = nation(2, "ai", "Merchants");
+    const c = nation(3, "ai", "Caravels");
+    a.era = "Medieval";
+    b.era = "Medieval";
+    c.era = "Medieval";
+    b.tradePartners = [3];
+    c.tradePartners = [2];
+    a.capital = portA;
+    b.capital = portB;
+    c.capital = portC;
+    simulation.nations.push(a, b, c);
+    simulation.owner[portA] = 1;
+    simulation.owner[portB] = 2;
+    simulation.owner[portC] = 3;
+    simulation.buildings.push(
+      { id: 1, type: "port", owner: 1, cell: portA, state: "completed", progress: 1, buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 0 },
+      { id: 2, type: "port", owner: 2, cell: portB, state: "completed", progress: 1, buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 0 },
+      { id: 3, type: "port", owner: 3, cell: portC, state: "completed", progress: 1, buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 0 },
+    );
+    simulation.mode = "playing";
+    const moneyBefore = a.money;
+    expect(simulation.command({ type: "build_warship", portId: 1 })).toBe(true);
+    simulation.step(10);
+    expect(simulation.warships).toHaveLength(1);
+    expect(simulation.tradeShips.some((ship) => ship.piratedBy === 1)).toBe(true);
+    expect(a.money).toBeGreaterThan(moneyBefore - 1200);
   });
 });
 

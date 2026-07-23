@@ -53,6 +53,7 @@ const target = await page.evaluate(() => {
 });
 
 await page.mouse.click(target.point.x, target.point.y, { button: "right" });
+await page.click('[data-radial-action="attack"]');
 await page.evaluate(() => window.advanceTime(1200));
 const state = await page.evaluate((cell) => ({
   game: JSON.parse(window.render_game_to_text()),
