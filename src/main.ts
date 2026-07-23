@@ -1,0 +1,150 @@
+import "./style.css";
+import { TERRAIN_INFO } from "./game/data";
+import { GlobeRenderer } from "./game/renderer";
+import { RoomSimulation } from "./game/simulation";
+import { GameUI } from "./game/ui";
+import { createWorld, cellToLonLat } from "./game/world";
+import { type GameConfig, TerrainKind } from "./game/types";
+
+declare global {
+  interface Window {
+    render_game_to_text: () => string;
+    advanceTime: (ms: number) => void;
+    __globalNations: {
+      simulation: RoomSimulation;
+      globe: GlobeRenderer;
+      start: (config?: Partial<GameConfig>) => void;
+    };
+  }
+}
+
+const app = document.querySelector<HTMLElement>("#app");
+if (!app) throw new Error("Missing #app root");
+
+const world = createWorld(42);
+const simulation = new RoomSimulation(world);
+const ui = new GameUI(app, simulation, world);
+const canvasHost = app.querySelector<HTMLElement>("#canvas-host");
+if (!canvasHost) throw new Error("Missing globe canvas host");
+const globe = new GlobeRenderer(canvasHost, world, simulation);
+
+let textureTick = -1;
+let lastFrame = performance.now();
+let accumulator = 0;
+
+function refresh(force = false): void {
+  const summary = simulation.summary();
+  if (force || textureTick !== simulation.tick) {
+    globe.updateTextures(summary.nations, summary.encirclements);
+    textureTick = simulation.tick;
+  }
+  ui.update(summary);
+  globe.render(performance.now() / 1000);
+}
+
+function startGame(config?: Partial<GameConfig>): void {
+  const complete: GameConfig = {
+    seed: config?.seed ?? 42,
+    aiCount: config?.aiCount ?? 7,
+    tribeCount: config?.tribeCount ?? 50,
+    difficulty: config?.difficulty ?? "beginner",
+    tutorial: config?.tutorial ?? true,
+    playerName: config?.playerName ?? "Aurora Republic",
+    playerColor: config?.playerColor ?? "#48a8ff",
+    devMode: config?.devMode ?? true,
+  };
+  simulation.start(complete);
+  globe.focusCell(simulation.reservedCell);
+  refresh(true);
+}
+
+ui.onStart((config) => startGame(config));
+ui.onResume(() => {
+  if (simulation.load()) {
+    ui.showGame();
+    const player = simulation.nations[simulation.playerId - 1];
+    if (player?.capital >= 0) globe.focusCell(player.capital);
+    refresh(true);
+  }
+});
+ui.onFocus((cell) => {
+  simulation.setSelectedCell(cell);
+  globe.focusCell(cell);
+  refresh(true);
+});
+globe.onSelect((cell) => {
+  if (!ui.handleCell(cell)) simulation.setSelectedCell(cell);
+  refresh(true);
+});
+
+function gameLoop(now: number): void {
+  const delta = Math.min(250, now - lastFrame);
+  lastFrame = now;
+  if (!simulation.paused && simulation.mode !== "menu") {
+    accumulator += delta * simulation.speed;
+    while (accumulator >= 100) {
+      simulation.step(1);
+      accumulator -= 100;
+    }
+  }
+  refresh();
+  requestAnimationFrame(gameLoop);
+}
+requestAnimationFrame(gameLoop);
+
+window.advanceTime = (ms: number): void => {
+  const wasPaused = simulation.paused;
+  simulation.paused = false;
+  simulation.step(Math.max(1, Math.round(ms / 100)));
+  simulation.paused = wasPaused;
+  refresh(true);
+};
+
+window.render_game_to_text = (): string => {
+  const summary = simulation.summary();
+  const selected = summary.selectedCell >= 0 ? {
+    cell: summary.selectedCell,
+    coordinate: cellToLonLat(summary.selectedCell, world),
+    terrain: TERRAIN_INFO[world.terrain[summary.selectedCell] as TerrainKind].name,
+    ownerId: simulation.owner[summary.selectedCell],
+    falloutSeconds: Math.max(0, (simulation.falloutUntil[summary.selectedCell] - summary.tick) / 10),
+  } : null;
+  return JSON.stringify({
+    coordinateSystem: "Earth longitude -180..180 eastward; latitude -90..90 northward; simulation cells are edge-adjacent with longitude wrapping.",
+    mode: summary.mode,
+    tick: summary.tick,
+    paused: summary.paused,
+    speed: summary.speed,
+    replayHash: simulation.stateHash(),
+    attackCommitment: ui.attackFraction(),
+    spawnSeconds: summary.spawnSeconds,
+    selected,
+    player: summary.player ? {
+      id: summary.player.id, name: summary.player.name, era: summary.player.era,
+      population: Math.round(summary.player.population), maxPopulation: Math.round(summary.player.maxPopulation),
+      money: Math.round(summary.player.money), research: Math.round(summary.player.research), landCells: summary.player.land,
+      activeFronts: summary.attacks.filter((attack) => attack.attacker === summary.playerId).length,
+      technologies: summary.player.techs.length,
+    } : null,
+    visibleNations: summary.nations.filter((nation) => nation.alive && nation.kind !== "tribe").slice(0, 20).map((nation) => ({ id: nation.id, name: nation.name, kind: nation.kind, era: nation.era, land: nation.land })),
+    selectedNation: summary.nations.find((nation) => nation.id === summary.selectedNation)?.name ?? null,
+    buildings: summary.buildings.filter((building) => building.owner === summary.playerId || building.cell === summary.selectedCell).map((building) => ({ id: building.id, type: building.type, state: building.state, cell: building.cell, progress: Math.round((building.progress / Math.max(1, building.buildTicks)) * 100) })),
+    encirclements: summary.encirclements.map((status) => ({ owner: status.owner, surrounder: status.surrounder, state: status.state, secondsToActive: Math.max(0, (status.activationTick - summary.tick) / 10), defenseMultiplier: status.defenseMultiplier, suppliedByPort: status.suppliedByPort })),
+    projectiles: summary.missiles.map((missile) => ({ id: missile.id, kind: missile.kind, owner: missile.owner, targetCell: missile.targetCell, secondsToImpact: Math.max(0, (missile.impactTick - summary.tick) / 10) })),
+    navalExpeditions: summary.navalExpeditions.map((expedition) => ({ id: expedition.id, owner: expedition.owner, sourceCell: expedition.sourceCell, targetCell: expedition.targetCell, committedPopulation: expedition.committedPopulation, secondsToLanding: Math.max(0, (expedition.arrivalTick - summary.tick) / 10) })),
+    falloutCellCount: summary.falloutCells.length,
+    recentEvents: summary.events.slice(-6).map((event) => event.message),
+    winner: summary.winner,
+  });
+};
+
+window.__globalNations = { simulation, globe, start: startGame };
+
+window.addEventListener("keydown", (event) => {
+  if (event.key.toLowerCase() === "f") {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void document.documentElement.requestFullscreen();
+  }
+});
+
+refresh(true);

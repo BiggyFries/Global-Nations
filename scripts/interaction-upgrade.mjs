@@ -1,0 +1,205 @@
+import { chromium } from "playwright";
+import { mkdir } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+
+const output = new URL("../artifacts/interaction-upgrade/", import.meta.url);
+await mkdir(output, { recursive: true });
+const shot = (name) => fileURLToPath(new URL(name, output));
+const browser = await chromium.launch({
+  headless: true,
+  executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+});
+const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+const errors = [];
+page.on("console", (message) => {
+  if (message.type() === "error") errors.push(message.text());
+});
+page.on("pageerror", (error) => errors.push(error.message));
+
+await page.goto("http://127.0.0.1:5173", { waitUntil: "networkidle" });
+await page.click("#start-game");
+await page.click('[data-action="confirm-spawn"]');
+await page.locator("#attack-population").fill("99");
+
+const attackTarget = await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  for (const nation of simulation.nations) if (nation.kind !== "human") nation.aiNextTick = Number.MAX_SAFE_INTEGER;
+  const world = simulation.world;
+  const neighbors = (cell) => {
+    const x = cell % world.width;
+    const y = Math.floor(cell / world.width);
+    const result = [y * world.width + ((x - 1 + world.width) % world.width), y * world.width + ((x + 1) % world.width)];
+    if (y > 0) result.push((y - 1) * world.width + x);
+    if (y < world.height - 1) result.push((y + 1) * world.width + x);
+    return result;
+  };
+  globe.focusCell(simulation.nations[0].capital);
+  for (const owned of world.landCells) {
+    if (simulation.owner[owned] !== 1) continue;
+    for (const cell of neighbors(owned)) {
+      if (world.terrain[cell] === 0 || simulation.owner[cell] === 1) continue;
+      const point = globe.screenPositionForCell(cell);
+      if (point.visible && point.x > 100 && point.x < 960 && point.y > 100 && point.y < 610) return { cell, point };
+    }
+  }
+  throw new Error("No visible adjacent attack target");
+});
+await page.mouse.click(attackTarget.point.x, attackTarget.point.y);
+await page.waitForTimeout(150);
+const attackState = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (attackState.attackCommitment !== 0.99 || attackState.player.activeFronts !== 1 || attackState.selected.cell !== attackTarget.cell) {
+  throw new Error(`Click-to-attack failed: ${JSON.stringify({ attackTarget, attackState })}`);
+}
+await page.evaluate(() => window.advanceTime(1200));
+const capturedState = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (capturedState.player.landCells <= attackState.player.landCells) throw new Error(`Captured territory did not become player land: ${JSON.stringify({ attackState, capturedState })}`);
+await page.screenshot({ path: shot("click-attack.png") });
+await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  globe.focusCell(simulation.nations[0].capital);
+  globe.camera.position.setLength(4.3);
+  globe.camera.lookAt(0, 0, 0);
+  globe.controls.update();
+});
+await page.screenshot({ path: shot("captured-territory-closeup.png") });
+
+const waterTarget = await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  simulation.command({ type: "stop_attacks" });
+  for (let cell = 0; cell < simulation.world.terrain.length; cell += 1) {
+    if (simulation.world.terrain[cell] !== 0) continue;
+    const y = Math.floor(cell / simulation.world.width);
+    const lat = 90 - ((y + 0.5) / simulation.world.height) * 180;
+    if (Math.abs(lat) > 65) continue;
+    globe.focusCell(cell);
+    const point = globe.screenPositionForCell(cell);
+    if (point.visible && point.x > 110 && point.x < 940 && point.y > 105 && point.y < 600) return { cell, point };
+  }
+  throw new Error("No visible ocean cell");
+});
+await page.mouse.click(waterTarget.point.x, waterTarget.point.y);
+await page.waitForTimeout(100);
+const waterState = await page.evaluate((cell) => ({ state: JSON.parse(window.render_game_to_text()), owner: window.__globalNations.simulation.owner[cell] }), waterTarget.cell);
+if (waterState.owner !== 0 || waterState.state.selected.terrain !== "Ocean") throw new Error(`Water ownership guard failed: ${JSON.stringify({ waterTarget, waterState })}`);
+const waterTimeBefore = await page.evaluate(() => window.__globalNations.globe.globe.material.uniforms.time.value);
+await page.screenshot({ path: shot("water-waves-a.png") });
+await page.waitForTimeout(500);
+const waterTimeAfter = await page.evaluate(() => window.__globalNations.globe.globe.material.uniforms.time.value);
+await page.screenshot({ path: shot("water-waves-b.png") });
+if (waterTimeAfter - waterTimeBefore < 0.25) throw new Error(`Water animation did not advance: ${waterTimeBefore} -> ${waterTimeAfter}`);
+
+const focusCapital = await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  const nation = simulation.nations.find((candidate) => candidate.kind === "ai" && candidate.alive && candidate.land > 1);
+  if (!nation) throw new Error("No AI nation for capital focus test");
+  const territory = simulation.world.landCells.find((cell) => simulation.owner[cell] === nation.id && cell !== nation.capital);
+  if (territory === undefined) throw new Error("No non-capital territory for focus test");
+  simulation.setSelectedCell(territory);
+  globe.focusCell(simulation.nations[0].capital);
+  return nation.capital;
+});
+await page.waitForTimeout(150);
+await page.click('[data-action="focus"]');
+const focusState = await page.evaluate((capital) => {
+  const { simulation, globe } = window.__globalNations;
+  return { selected: simulation.selectedCell, point: globe.screenPositionForCell(capital) };
+}, focusCapital);
+if (focusState.selected !== focusCapital || Math.abs(focusState.point.x - 640) > 8 || Math.abs(focusState.point.y - 360) > 8) {
+  throw new Error(`Focus Capital Building failed: ${JSON.stringify(focusState)}`);
+}
+
+const fleetTarget = await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  globe.camera.position.setLength(7.35);
+  globe.camera.lookAt(0, 0, 0);
+  globe.controls.update();
+  const world = simulation.world;
+  const toLonLat = (cell) => {
+    const x = cell % world.width;
+    const y = Math.floor(cell / world.width);
+    return { lon: ((x + 0.5) / world.width) * 360 - 180, lat: 90 - ((y + 0.5) / world.height) * 180 };
+  };
+  const distance = (a, b) => {
+    const p1 = toLonLat(a);
+    const p2 = toLonLat(b);
+    const rad = Math.PI / 180;
+    const dLat = (p2.lat - p1.lat) * rad;
+    const dLon = (p2.lon - p1.lon) * rad;
+    const value = Math.sin(dLat / 2) ** 2 + Math.cos(p1.lat * rad) * Math.cos(p2.lat * rad) * Math.sin(dLon / 2) ** 2;
+    return 6371 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+  };
+  const adjacentOcean = (cell) => {
+    const x = cell % world.width;
+    const y = Math.floor(cell / world.width);
+    const candidates = [y * world.width + ((x - 1 + world.width) % world.width), y * world.width + ((x + 1) % world.width)];
+    if (y > 0) candidates.push((y - 1) * world.width + x);
+    if (y < world.height - 1) candidates.push((y + 1) * world.width + x);
+    return candidates.some((next) => world.terrain[next] === 0);
+  };
+  const coasts = world.landCells.filter((cell) => adjacentOcean(cell) && Math.abs(toLonLat(cell).lat) < 60 && world.terrain[cell] !== 6);
+  let selected;
+  for (let sourceIndex = 0; sourceIndex < coasts.length && !selected; sourceIndex += 9) {
+    const source = coasts[sourceIndex];
+    for (let targetIndex = sourceIndex + 5; targetIndex < coasts.length; targetIndex += 11) {
+      const target = coasts[targetIndex];
+      const km = distance(source, target);
+      if (km < 900 || km > 3000) continue;
+      globe.focusCell(source);
+      const point = globe.screenPositionForCell(target);
+      if (point.visible && point.x > 100 && point.x < 960 && point.y > 105 && point.y < 600) {
+        selected = { source, target, point, km };
+        break;
+      }
+    }
+  }
+  if (!selected) throw new Error("No suitable visible naval route");
+  simulation.owner[selected.source] = 1;
+  simulation.owner[selected.target] = 0;
+  simulation.command({ type: "dev_resources" });
+  simulation.setSelectedCell(selected.source);
+  globe.focusCell(selected.source);
+  selected.point = globe.screenPositionForCell(selected.target);
+  return selected;
+});
+await page.locator("#attack-population").fill("1");
+await page.click('[data-action="fleet"]');
+await page.mouse.click(fleetTarget.point.x, fleetTarget.point.y);
+await page.waitForTimeout(100);
+const fleetLaunch = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (fleetLaunch.attackCommitment !== 0.01 || fleetLaunch.navalExpeditions.length !== 1 || fleetLaunch.navalExpeditions[0].committedPopulation !== 500) {
+  throw new Error(`Fleet launch failed: ${JSON.stringify(fleetLaunch)}`);
+}
+await page.evaluate(() => {
+  const fleet = window.__globalNations.simulation.navalExpeditions.find((expedition) => expedition.active);
+  window.advanceTime(Math.max(100, (fleet.arrivalTick - window.__globalNations.simulation.tick) * 50));
+});
+await page.screenshot({ path: shot("fleet-crossing.png") });
+const fleetMidpoint = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (fleetMidpoint.navalExpeditions.length !== 1) throw new Error("Fleet was not visible in transit");
+await page.evaluate(() => {
+  const fleet = window.__globalNations.simulation.navalExpeditions.find((expedition) => expedition.active);
+  window.advanceTime((fleet.arrivalTick - window.__globalNations.simulation.tick + 2) * 100);
+});
+const launchedTargetCell = fleetLaunch.navalExpeditions[0].targetCell;
+const fleetLanding = await page.evaluate((target) => ({ owner: window.__globalNations.simulation.owner[target], state: JSON.parse(window.render_game_to_text()) }), launchedTargetCell);
+if (fleetLanding.owner !== 1 || fleetLanding.state.navalExpeditions.length !== 0) throw new Error(`Fleet landing failed: ${JSON.stringify(fleetLanding)}`);
+
+await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  const mountain = simulation.world.landCells.find((cell) => {
+    const y = Math.floor(cell / simulation.world.width);
+    const lat = 90 - ((y + 0.5) / simulation.world.height) * 180;
+    return simulation.world.terrain[cell] === 5 && Math.abs(lat) < 58;
+  });
+  if (mountain === undefined) throw new Error("No mountain cell for terrain close-up");
+  simulation.setSelectedCell(mountain);
+  globe.focusCell(mountain);
+  globe.camera.position.setLength(5.1);
+  globe.camera.lookAt(0, 0, 0);
+  globe.controls.update();
+});
+await page.screenshot({ path: shot("terrain-closeup.png") });
+
+if (errors.length) throw new Error(`Browser console errors:\n${errors.join("\n")}`);
+await browser.close();
+console.log(JSON.stringify({ attackTarget, attackState, capturedState, waterTarget, waterState, focusCapital, focusState, fleetTarget, fleetLaunch, fleetMidpoint, fleetLanding, errors }, null, 2));

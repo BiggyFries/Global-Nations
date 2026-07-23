@@ -1,0 +1,127 @@
+import { chromium } from "playwright";
+import { mkdir } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+
+const output = new URL("../artifacts/e2e/", import.meta.url);
+await mkdir(output, { recursive: true });
+const shot = (name) => fileURLToPath(new URL(name, output));
+const browser = await chromium.launch({
+  headless: true,
+  executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+});
+const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
+const errors = [];
+page.on("console", (message) => {
+  if (message.type() === "error") errors.push(message.text());
+});
+page.on("pageerror", (error) => errors.push(error.message));
+
+await page.goto("http://127.0.0.1:5173", { waitUntil: "networkidle" });
+await page.click("#start-game");
+await page.click('[data-action="confirm-spawn"]');
+await page.waitForTimeout(200);
+
+const opening = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (opening.mode !== "playing" || !opening.player || opening.visibleNations.length < 2) throw new Error("Single-player match did not start correctly");
+
+await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  for (const nation of simulation.nations) {
+    if (nation.kind !== "human") nation.aiNextTick = Number.MAX_SAFE_INTEGER;
+  }
+  simulation.command({ type: "dev_resources" });
+  const player = simulation.nations[0];
+  globe.focusCell(player.capital);
+  simulation.setSelectedCell(player.capital);
+  simulation.command({ type: "build", cell: player.capital, building: "city" });
+  window.advanceTime(22000);
+});
+await page.screenshot({ path: shot("construction.png") });
+const construction = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (!construction.buildings.some((building) => building.type === "city" && building.state === "constructing")) throw new Error("City construction did not start");
+
+await page.evaluate(() => window.advanceTime(26000));
+const completed = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (!completed.buildings.some((building) => building.type === "city" && building.state === "completed")) throw new Error("City did not complete");
+
+await page.evaluate(() => {
+  const { simulation } = window.__globalNations;
+  for (let i = 0; i < 4; i += 1) simulation.command({ type: "dev_era" });
+  simulation.command({ type: "dev_resources" });
+  const player = simulation.nations[0];
+  const owned = simulation.world.landCells.filter((cell) => simulation.owner[cell] === player.id && !simulation.buildings.some((building) => building.cell === cell));
+  simulation.command({ type: "build", cell: owned[0], building: "silo" });
+  simulation.command({ type: "build", cell: owned[1], building: "sam" });
+  window.advanceTime(123000);
+});
+const strategicBuildings = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (!strategicBuildings.buildings.some((building) => building.type === "silo" && building.state === "completed")) throw new Error("Missile Silo did not complete");
+if (!strategicBuildings.buildings.some((building) => building.type === "sam" && building.state === "completed")) throw new Error("SAM Battery did not complete");
+
+await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  const target = simulation.nations.find((nation) => nation.kind === "ai" && nation.alive);
+  if (!target) throw new Error("No AI target");
+  simulation.command({ type: "launch", cell: target.capital, missile: "atomic" });
+  globe.focusCell(target.capital);
+  simulation.setSelectedCell(target.capital);
+  window.advanceTime(6500);
+});
+await page.screenshot({ path: shot("missile-flight.png") });
+const flight = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (!flight.projectiles.some((projectile) => projectile.kind === "atomic")) throw new Error("Atomic missile did not enter flight");
+
+await page.evaluate(() => window.advanceTime(23000));
+await page.screenshot({ path: shot("fallout.png") });
+const fallout = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (fallout.falloutCellCount < 1) throw new Error("Nuclear impact did not create fallout");
+
+const samTargetCell = await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  const target = simulation.nations.find((nation) => nation.kind === "ai" && nation.alive);
+  const silo = simulation.buildings.find((building) => building.owner === 1 && building.type === "silo");
+  if (!target || !silo) throw new Error("No nation available for SAM scenario");
+  target.era = "Space";
+  simulation.buildings.push({
+    id: 9999, type: "sam", owner: target.id, cell: target.capital, state: "completed",
+    progress: 900, buildTicks: 900, integrity: 100, level: 2, wonder: false, cooldownUntil: 0,
+  });
+  silo.cooldownUntil = simulation.tick;
+  if (!simulation.command({ type: "launch", cell: target.capital, missile: "atomic" })) throw new Error("Protected missile launch was rejected");
+  globe.focusCell(target.capital);
+  simulation.setSelectedCell(target.capital);
+  window.advanceTime(6500);
+  return target.capital;
+});
+await page.screenshot({ path: shot("sam-interception.png") });
+const interceptionFlight = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (!interceptionFlight.projectiles.some((projectile) => projectile.kind === "interceptor")) throw new Error("SAM interceptor did not launch");
+
+await page.evaluate(() => window.advanceTime(10000));
+const interception = await page.evaluate((targetCell) => {
+  const { simulation } = window.__globalNations;
+  return {
+    targetFallout: simulation.falloutUntil[targetCell] > simulation.tick,
+    intercepted: simulation.events.some((event) => event.message.includes("SAM interceptor destroyed")),
+  };
+}, samTargetCell);
+if (!interception.intercepted || interception.targetFallout) throw new Error("SAM failed to prevent the protected impact");
+
+const saveLoad = await page.evaluate(() => {
+  const { simulation } = window.__globalNations;
+  simulation.save();
+  const savedTick = simulation.tick;
+  const savedOwner = simulation.owner[simulation.nations[0].capital];
+  window.advanceTime(1000);
+  const loaded = simulation.load();
+  return { loaded, savedTick, restoredTick: simulation.tick, savedOwner, restoredOwner: simulation.owner[simulation.nations[0].capital] };
+});
+if (!saveLoad.loaded || saveLoad.savedTick !== saveLoad.restoredTick || saveLoad.savedOwner !== saveLoad.restoredOwner) throw new Error("Save/load did not restore the authoritative snapshot");
+
+await page.click('[data-panel="build"]');
+if (!(await page.locator("#panel").isVisible())) throw new Error("Construction panel did not open");
+await page.screenshot({ path: shot("build-panel.png") });
+
+if (errors.length) throw new Error(`Browser console errors:\n${errors.join("\n")}`);
+await browser.close();
+console.log(JSON.stringify({ opening, construction, completed, strategicBuildings, flight, fallout, interceptionFlight, interception, saveLoad, errors }, null, 2));
