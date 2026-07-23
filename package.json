@@ -19,11 +19,14 @@
     "world-atlas": "^2.0.2"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^1.37.1",
+    "@types/node": "^22.19.19",
     "@types/three": "^0.180.0",
     "@types/topojson-client": "^3.1.5",
     "playwright": "^1.55.0",
     "typescript": "^5.9.2",
     "vite": "^7.1.7",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "wrangler": "^4.92.0"
   }
 }
