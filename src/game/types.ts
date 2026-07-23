@@ -1,6 +1,6 @@
 export const TICKS_PER_SECOND = 10;
-export const WORLD_WIDTH = 360;
-export const WORLD_HEIGHT = 180;
+export const WORLD_WIDTH = 480;
+export const WORLD_HEIGHT = 240;
 export const EARTH_RADIUS_KM = 6371;
 
 export enum TerrainKind {
@@ -84,7 +84,9 @@ export interface AttackFront {
   attacker: number;
   defender: number;
   targetCell: number;
+  frontCell: number;
   commitment: number;
+  troops: number;
   startedTick: number;
   active: boolean;
 }

@@ -24,16 +24,31 @@ await page.waitForTimeout(200);
 const opening = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (opening.mode !== "playing" || !opening.player || opening.visibleNations.length < 2) throw new Error("Single-player match did not start correctly");
 
-await page.evaluate(() => {
+const constructionSite = await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;
   for (const nation of simulation.nations) {
     if (nation.kind !== "human") nation.aiNextTick = Number.MAX_SAFE_INTEGER;
   }
-  simulation.command({ type: "dev_resources" });
   const player = simulation.nations[0];
   globe.focusCell(player.capital);
-  simulation.setSelectedCell(player.capital);
-  simulation.command({ type: "build", cell: player.capital, building: "city" });
+  const cell = simulation.world.landCells.find((candidate) => simulation.owner[candidate] === player.id && candidate !== player.capital);
+  if (cell === undefined) throw new Error("No owned construction site");
+  return { cell, point: globe.screenPositionForCell(cell) };
+});
+await page.click('[data-panel="build"]');
+await page.click('[data-building="city"]');
+await page.mouse.click(constructionSite.point.x, constructionSite.point.y);
+const uiConstruction = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (!uiConstruction.buildings.some((building) => building.type === "city" && building.cell === constructionSite.cell)) throw new Error("Construction UI did not place the City");
+
+await page.click('[data-panel="tech"]');
+const firstTech = await page.locator("[data-tech]").first().getAttribute("data-tech");
+await page.locator("[data-tech]").first().click();
+const uiResearch = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (!firstTech || uiResearch.player.technologies !== 1) throw new Error("Technology UI did not complete research");
+
+await page.evaluate(() => {
+  window.__globalNations.simulation.command({ type: "dev_resources" });
   window.advanceTime(22000);
 });
 await page.screenshot({ path: shot("construction.png") });
@@ -60,7 +75,7 @@ if (!strategicBuildings.buildings.some((building) => building.type === "sam" && 
 
 await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;
-  const target = simulation.nations.find((nation) => nation.kind === "ai" && nation.alive);
+  const target = simulation.nations.find((nation) => nation.kind === "ai" && nation.alive && simulation.owner[nation.capital] === nation.id);
   if (!target) throw new Error("No AI target");
   simulation.command({ type: "launch", cell: target.capital, missile: "atomic" });
   globe.focusCell(target.capital);
@@ -78,7 +93,7 @@ if (fallout.falloutCellCount < 1) throw new Error("Nuclear impact did not create
 
 const samTargetCell = await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;
-  const target = simulation.nations.find((nation) => nation.kind === "ai" && nation.alive);
+  const target = simulation.nations.find((nation) => nation.kind === "ai" && nation.alive && simulation.owner[nation.capital] === nation.id);
   const silo = simulation.buildings.find((building) => building.owner === 1 && building.type === "silo");
   if (!target || !silo) throw new Error("No nation available for SAM scenario");
   target.era = "Space";
@@ -124,4 +139,4 @@ await page.screenshot({ path: shot("build-panel.png") });
 
 if (errors.length) throw new Error(`Browser console errors:\n${errors.join("\n")}`);
 await browser.close();
-console.log(JSON.stringify({ opening, construction, completed, strategicBuildings, flight, fallout, interceptionFlight, interception, saveLoad, errors }, null, 2));
+console.log(JSON.stringify({ opening, uiConstruction, uiResearch, construction, completed, strategicBuildings, flight, fallout, interceptionFlight, interception, saveLoad, errors }, null, 2));

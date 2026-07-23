@@ -55,7 +55,6 @@ function startGame(config?: Partial<GameConfig>): void {
   };
   simulation.start(complete);
   globe.focusCell(simulation.reservedCell);
-  refresh(true);
 }
 
 ui.onStart((config) => startGame(config));
@@ -74,6 +73,10 @@ ui.onFocus((cell) => {
 });
 globe.onSelect((cell) => {
   if (!ui.handleCell(cell)) simulation.setSelectedCell(cell);
+  refresh(true);
+});
+globe.onCommand((cell) => {
+  ui.handleCommandCell(cell);
   refresh(true);
 });
 
@@ -111,6 +114,7 @@ window.render_game_to_text = (): string => {
   } : null;
   return JSON.stringify({
     coordinateSystem: "Earth longitude -180..180 eastward; latitude -90..90 northward; simulation cells are edge-adjacent with longitude wrapping.",
+    worldResolution: `${world.width}x${world.height}`,
     mode: summary.mode,
     tick: summary.tick,
     paused: summary.paused,
@@ -129,6 +133,7 @@ window.render_game_to_text = (): string => {
     visibleNations: summary.nations.filter((nation) => nation.alive && nation.kind !== "tribe").slice(0, 20).map((nation) => ({ id: nation.id, name: nation.name, kind: nation.kind, era: nation.era, land: nation.land })),
     selectedNation: summary.nations.find((nation) => nation.id === summary.selectedNation)?.name ?? null,
     buildings: summary.buildings.filter((building) => building.owner === summary.playerId || building.cell === summary.selectedCell).map((building) => ({ id: building.id, type: building.type, state: building.state, cell: building.cell, progress: Math.round((building.progress / Math.max(1, building.buildTicks)) * 100) })),
+    attackFronts: summary.attacks.map((attack) => ({ id: attack.id, attacker: attack.attacker, defender: attack.defender, targetCell: attack.targetCell, frontCell: attack.frontCell, commitment: attack.commitment, committedPopulation: Math.round(attack.troops) })),
     encirclements: summary.encirclements.map((status) => ({ owner: status.owner, surrounder: status.surrounder, state: status.state, secondsToActive: Math.max(0, (status.activationTick - summary.tick) / 10), defenseMultiplier: status.defenseMultiplier, suppliedByPort: status.suppliedByPort })),
     projectiles: summary.missiles.map((missile) => ({ id: missile.id, kind: missile.kind, owner: missile.owner, targetCell: missile.targetCell, secondsToImpact: Math.max(0, (missile.impactTick - summary.tick) / 10) })),
     navalExpeditions: summary.navalExpeditions.map((expedition) => ({ id: expedition.id, owner: expedition.owner, sourceCell: expedition.sourceCell, targetCell: expedition.targetCell, committedPopulation: expedition.committedPopulation, secondsToLanding: Math.max(0, (expedition.arrivalTick - summary.tick) / 10) })),

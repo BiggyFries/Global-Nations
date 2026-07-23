@@ -21,6 +21,22 @@ await page.click("#start-game");
 await page.click('[data-action="confirm-spawn"]');
 await page.locator("#attack-population").fill("99");
 
+const visualProfile = await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  return {
+    simulationResolution: `${simulation.world.width}x${simulation.world.height}`,
+    visualResolution: `${simulation.world.visualWidth}x${simulation.world.visualHeight}`,
+    forestCells: [...simulation.world.terrain].filter((terrain) => terrain === 3).length,
+    visualForestCells: [...simulation.world.visualTerrain].filter((terrain) => terrain === 3).length,
+    minZoom: globe.controls.minDistance,
+    maxZoom: globe.controls.maxDistance,
+    pixelRatio: globe.renderer.getPixelRatio(),
+  };
+});
+if (visualProfile.simulationResolution !== "480x240" || visualProfile.visualResolution !== "1920x960") throw new Error(`World resolution regression: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.forestCells !== 0 || visualProfile.visualForestCells !== 0) throw new Error(`Forest biome is still active: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.minZoom > 3.45 || visualProfile.maxZoom < 11 || visualProfile.pixelRatio < 1.5) throw new Error(`Zoom or pixel density regression: ${JSON.stringify(visualProfile)}`);
+
 const attackTarget = await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;
   for (const nation of simulation.nations) if (nation.kind !== "human") nation.aiNextTick = Number.MAX_SAFE_INTEGER;
@@ -45,11 +61,16 @@ const attackTarget = await page.evaluate(() => {
   throw new Error("No visible adjacent attack target");
 });
 await page.mouse.click(attackTarget.point.x, attackTarget.point.y);
+const selectedOnly = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (selectedOnly.player.activeFronts !== 0) throw new Error("Left-click issued an attack instead of only selecting.");
+await page.mouse.click(attackTarget.point.x, attackTarget.point.y, { button: "right" });
 await page.waitForTimeout(150);
 const attackState = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (attackState.attackCommitment !== 0.99 || attackState.player.activeFronts !== 1 || attackState.selected.cell !== attackTarget.cell) {
-  throw new Error(`Click-to-attack failed: ${JSON.stringify({ attackTarget, attackState })}`);
+  throw new Error(`Right-click attack failed: ${JSON.stringify({ attackTarget, attackState })}`);
 }
+const attackLabel = await page.locator(".attack-troop-label:visible").textContent();
+if (!attackLabel || !attackLabel.match(/\d/)) throw new Error("Committed population label did not appear at the attack front.");
 await page.evaluate(() => window.advanceTime(1200));
 const capturedState = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (capturedState.player.landCells <= attackState.player.landCells) throw new Error(`Captured territory did not become player land: ${JSON.stringify({ attackState, capturedState })}`);
@@ -163,7 +184,7 @@ const fleetTarget = await page.evaluate(() => {
 });
 await page.locator("#attack-population").fill("1");
 await page.click('[data-action="fleet"]');
-await page.mouse.click(fleetTarget.point.x, fleetTarget.point.y);
+await page.mouse.click(fleetTarget.point.x, fleetTarget.point.y, { button: "right" });
 await page.waitForTimeout(100);
 const fleetLaunch = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (fleetLaunch.attackCommitment !== 0.01 || fleetLaunch.navalExpeditions.length !== 1 || fleetLaunch.navalExpeditions[0].committedPopulation !== 500) {
@@ -202,4 +223,4 @@ await page.screenshot({ path: shot("terrain-closeup.png") });
 
 if (errors.length) throw new Error(`Browser console errors:\n${errors.join("\n")}`);
 await browser.close();
-console.log(JSON.stringify({ attackTarget, attackState, capturedState, waterTarget, waterState, focusCapital, focusState, fleetTarget, fleetLaunch, fleetMidpoint, fleetLanding, errors }, null, 2));
+console.log(JSON.stringify({ visualProfile, attackTarget, attackLabel, attackState, capturedState, waterTarget, waterState, focusCapital, focusState, fleetTarget, fleetLaunch, fleetMidpoint, fleetLanding, errors }, null, 2));

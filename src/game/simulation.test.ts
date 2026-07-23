@@ -202,8 +202,11 @@ describe("land and naval expansion", () => {
 
     expect(simulation.command({ type: "attack", cell: target, commitment: 0 })).toBe(true);
     expect(simulation.attacks[0].commitment).toBe(0.01);
+    expect(simulation.attacks[0].troops).toBe(100);
+    expect(simulation.attacks[0].frontCell).toBe(target);
     expect(simulation.command({ type: "attack", cell: target, commitment: 1 })).toBe(true);
     expect(simulation.attacks[0].commitment).toBe(0.99);
+    expect(simulation.attacks[0].troops).toBe(9900);
   });
 
   it("commits exactly 1% or 99% of available population to fleets", () => {
@@ -227,5 +230,30 @@ describe("land and naval expansion", () => {
     expect(simulation.owner[target]).toBe(1);
     expect(simulation.owner[water]).toBe(0);
     expect(simulation.summary().navalExpeditions).toHaveLength(0);
+  });
+});
+
+describe("population growth", () => {
+  it("grows toward a sublinear land capacity and slows as capacity fills", () => {
+    const low = new RoomSimulation(landWorld(8, 4));
+    const high = new RoomSimulation(landWorld(8, 4));
+    const lowNation = nation(1, "human", "Growing Nation");
+    const highNation = nation(1, "human", "Mature Nation");
+    lowNation.land = 9;
+    highNation.land = 9;
+    lowNation.population = 4000;
+    highNation.population = 9000;
+    low.nations.push(lowNation);
+    high.nations.push(highNation);
+    low.mode = "playing";
+    high.mode = "playing";
+
+    low.step(10);
+    high.step(10);
+
+    expect(lowNation.population - 4000).toBeGreaterThan(highNation.population - 9000);
+    expect(lowNation.population).toBeLessThanOrEqual(lowNation.maxPopulation);
+    expect(highNation.population).toBeLessThanOrEqual(highNation.maxPopulation);
+    expect(lowNation.maxPopulation).toBeCloseTo(highNation.maxPopulation);
   });
 });

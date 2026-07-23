@@ -1,11 +1,11 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BUILDINGS, TERRAIN_INFO } from "./data";
-import { TerrainKind, type Building, type EncirclementStatus, type Missile, type Nation, type NavalExpedition, type WorldData } from "./types";
+import { TerrainKind, type AttackFront, type Building, type EncirclementStatus, type Missile, type Nation, type NavalExpedition, type WorldData } from "./types";
 import { cellToLonLat, lonLatToCell } from "./world";
 import type { RoomSimulation } from "./simulation";
 
-const GLOBE_RADIUS = 2.9;
+const GLOBE_RADIUS = 3.2;
 
 function surfaceVector(cell: number, world: WorldData, radius = GLOBE_RADIUS): THREE.Vector3 {
   const { lon, lat } = cellToLonLat(cell, world);
@@ -67,16 +67,19 @@ export class GlobeRenderer {
   private readonly elevationTexture: THREE.CanvasTexture;
   private readonly ownerTexture: THREE.CanvasTexture;
   private readonly ownerCanvas: HTMLCanvasElement;
+  private readonly clouds: THREE.Mesh;
   private readonly buildingGroup = new THREE.Group();
   private readonly missileGroup = new THREE.Group();
   private readonly shipGroup = new THREE.Group();
   private readonly spawnMarker: THREE.Mesh;
   private readonly labelLayer: HTMLElement;
   private readonly labels = new Map<number, HTMLElement>();
+  private readonly attackLabels = new Map<number, HTMLElement>();
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointer = new THREE.Vector2();
   private pointerDown = new THREE.Vector2();
   private selectHandler: (cell: number) => void = () => undefined;
+  private commandHandler: (cell: number) => void = () => undefined;
   private lastStructureSignature = "";
   private lastMissileSignature = "";
   private lastShipSignature = "";
@@ -84,7 +87,7 @@ export class GlobeRenderer {
 
   constructor(private readonly host: HTMLElement, readonly world: WorldData, private readonly simulation: RoomSimulation) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+    this.renderer.setPixelRatio(Math.min(2.5, Math.max(1.5, window.devicePixelRatio)));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.42;
@@ -96,14 +99,14 @@ export class GlobeRenderer {
     this.labelLayer.className = "label-layer";
     this.host.appendChild(this.labelLayer);
 
-    this.camera = new THREE.PerspectiveCamera(42, 1, 0.05, 100);
-    this.camera.position.set(0, 0.4, 7.35);
+    this.camera = new THREE.PerspectiveCamera(42, 1, 0.025, 100);
+    this.camera.position.set(0, 0.42, 7.75);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enablePan = false;
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.055;
-    this.controls.minDistance = 3.42;
-    this.controls.maxDistance = 7.45;
+    this.controls.minDistance = 3.43;
+    this.controls.maxDistance = 11.4;
     this.controls.rotateSpeed = 0.42;
     this.controls.zoomSpeed = 0.8;
 
@@ -137,7 +140,7 @@ export class GlobeRenderer {
           vUv = uv;
           vElevation = texture2D(elevationMap, uv).r;
           vNormalW = normalize(normalMatrix * normal);
-          vec3 displaced = position * (1.0 + vElevation * 0.03);
+          vec3 displaced = position * (1.0 + vElevation * 0.038);
           vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
           vPositionW = worldPos.xyz;
           gl_Position = projectionMatrix * viewMatrix * worldPos;
@@ -217,7 +220,7 @@ export class GlobeRenderer {
         }
       `,
     });
-    this.globe = new THREE.Mesh(new THREE.SphereGeometry(GLOBE_RADIUS, 384, 192), material);
+    this.globe = new THREE.Mesh(new THREE.SphereGeometry(GLOBE_RADIUS, 512, 256), material);
     this.globe.rotation.y = -Math.PI / 2;
     this.scene.add(this.globe);
 
@@ -236,21 +239,33 @@ export class GlobeRenderer {
         fragmentShader: `varying vec3 vN; varying vec3 vV; void main(){ float i=pow(0.72-dot(vN,vV),2.4); gl_FragColor=vec4(0.15,0.58,1.0,i*0.55); }`,
       }),
     );
+    this.clouds = new THREE.Mesh(
+      new THREE.SphereGeometry(GLOBE_RADIUS * 1.011, 192, 96),
+      new THREE.MeshBasicMaterial({
+        map: this.createCloudTexture(),
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+        blending: THREE.NormalBlending,
+      }),
+    );
+    this.clouds.rotation.y = -Math.PI / 2;
     this.spawnMarker = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.19, 8), new THREE.MeshBasicMaterial({ color: 0x76fff4, transparent: true, opacity: 0.9 }));
-    this.scene.add(atmosphere, this.buildingGroup, this.missileGroup, this.shipGroup, this.spawnMarker);
+    this.scene.add(atmosphere, this.clouds, this.buildingGroup, this.missileGroup, this.shipGroup, this.spawnMarker);
     this.addStars();
 
     this.renderer.domElement.addEventListener("pointerdown", (event) => this.pointerDown.set(event.clientX, event.clientY));
     this.renderer.domElement.addEventListener("pointerup", (event) => {
+      if (event.button !== 0) return;
       if (this.pointerDown.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 6) return;
-      const rect = this.renderer.domElement.getBoundingClientRect();
-      this.pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
-      this.raycaster.setFromCamera(this.pointer, this.camera);
-      const hit = this.raycaster.intersectObject(this.globe)[0];
-      if (!hit?.uv) return;
-      const lon = hit.uv.x * 360 - 180;
-      const lat = hit.uv.y * 180 - 90;
-      this.selectHandler(lonLatToCell(lon, lat, this.world));
+      const cell = this.cellAtPointer(event.clientX, event.clientY);
+      if (cell >= 0) this.selectHandler(cell);
+    });
+    this.renderer.domElement.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      if (this.pointerDown.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 6) return;
+      const cell = this.cellAtPointer(event.clientX, event.clientY);
+      if (cell >= 0) this.commandHandler(cell);
     });
     window.addEventListener("resize", () => this.resize());
     this.resize();
@@ -258,6 +273,49 @@ export class GlobeRenderer {
 
   onSelect(handler: (cell: number) => void): void {
     this.selectHandler = handler;
+  }
+
+  onCommand(handler: (cell: number) => void): void {
+    this.commandHandler = handler;
+  }
+
+  private cellAtPointer(clientX: number, clientY: number): number {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hit = this.raycaster.intersectObject(this.globe)[0];
+    if (!hit?.uv) return -1;
+    return lonLatToCell(hit.uv.x * 360 - 180, hit.uv.y * 180 - 90, this.world);
+  }
+
+  private createCloudTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement("canvas");
+    canvas.width = 768;
+    canvas.height = 384;
+    const ctx = canvas.getContext("2d")!;
+    const image = ctx.createImageData(canvas.width, canvas.height);
+    for (let y = 0; y < canvas.height; y += 1) {
+      const latitude = Math.abs(y / canvas.height - 0.5) * 2;
+      for (let x = 0; x < canvas.width; x += 1) {
+        const index = y * canvas.width + x;
+        const broad = Math.sin(x * 0.038 + Math.sin(y * 0.041) * 2.2)
+          + Math.sin(x * 0.017 - y * 0.029)
+          + Math.sin(x * 0.083 + y * 0.047) * 0.45;
+        const hash = (((Math.imul(x + 19, 73856093) ^ Math.imul(y + 43, 19349663)) >>> 0) % 1000) / 1000;
+        const density = THREE.MathUtils.smoothstep(broad / 2.45 + hash * 0.34 - latitude * 0.3, 0.3, 0.7);
+        image.data[index * 4] = 224;
+        image.data[index * 4 + 1] = 238;
+        image.data[index * 4 + 2] = 244;
+        image.data[index * 4 + 3] = Math.round(density * 150);
+      }
+    }
+    ctx.putImageData(image, 0, 0);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    return texture;
   }
 
   private createTerrainTexture(): THREE.CanvasTexture {
@@ -483,6 +541,31 @@ export class GlobeRenderer {
     }
   }
 
+  private updateAttackLabels(attacks: AttackFront[], nations: Nation[]): void {
+    const visible = attacks.filter((attack) => attack.attacker === this.simulation.playerId || attack.defender === this.simulation.playerId);
+    for (const attack of visible) {
+      let label = this.attackLabels.get(attack.id);
+      if (!label) {
+        label = document.createElement("div");
+        label.className = "attack-troop-label";
+        this.labelLayer.appendChild(label);
+        this.attackLabels.set(attack.id, label);
+      }
+      const incoming = attack.defender === this.simulation.playerId;
+      label.classList.toggle("incoming", incoming);
+      const attacker = nations[attack.attacker - 1];
+      label.textContent = `${incoming ? "▼" : "▲"} ${Math.max(0, Math.round(attack.troops)).toLocaleString()}`;
+      label.title = `${attacker?.name ?? "Nation"} committed population`;
+      const point = this.screenPositionForCell(attack.frontCell);
+      label.style.transform = `translate(-50%, -50%) translate(${point.x}px, ${point.y}px)`;
+      label.style.display = point.visible ? "block" : "none";
+    }
+    for (const [id, label] of this.attackLabels) if (!visible.some((attack) => attack.id === id)) {
+      label.remove();
+      this.attackLabels.delete(id);
+    }
+  }
+
   resize(): void {
     const width = Math.max(1, this.host.clientWidth);
     const height = Math.max(1, this.host.clientHeight);
@@ -494,12 +577,14 @@ export class GlobeRenderer {
   render(timeSeconds: number): void {
     this.controls.update();
     (this.globe.material as THREE.ShaderMaterial).uniforms.time.value = timeSeconds;
+    this.clouds.rotation.y = -Math.PI / 2 + timeSeconds * 0.0016;
     const summary = this.simulation.summary();
     this.updateSpawnMarker(summary.mode === "spawn" ? this.simulation.reservedCell : -1, timeSeconds);
     this.updateBuildings(summary.buildings);
     this.updateMissiles(summary.missiles);
     this.updateShips(summary.navalExpeditions);
     this.updateLabels(summary.nations);
+    this.updateAttackLabels(summary.attacks, summary.nations);
     this.renderer.render(this.scene, this.camera);
   }
 

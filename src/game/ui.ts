@@ -35,6 +35,7 @@ export class GameUI {
   private focusHandler: (cell: number) => void = () => undefined;
   private attackCommitment = 0.35;
   private lastRenderKey = "";
+  private lastPanelRenderKey = "";
 
   constructor(private readonly root: HTMLElement, private readonly simulation: RoomSimulation, private readonly world: WorldData) {
     this.root.innerHTML = `
@@ -80,10 +81,10 @@ export class GameUI {
             <div class="brief-stat"><strong>70%</strong><span>Land required for a territorial victory</span></div>
             <div class="brief-stat"><strong>5 eras</strong><span>Progress from Ancient to Space</span></div>
             <div class="brief-stat"><strong>2 paths</strong><span>Dominate Earth or establish Mars Base</span></div>
-            <div class="terrain-legend"><small>Terrain matters</small><div><i style="--terrain:#73965a"></i>Grassland <b>1×</b></div><div><i style="--terrain:#426e4b"></i>Forest <b>1.5×</b></div><div><i style="--terrain:#716b66"></i>Mountain <b>2×</b></div><div><i style="--terrain:#dbe9eb"></i>Snow <b>5×</b></div></div>
+            <div class="terrain-legend"><small>Terrain matters</small><div><i style="--terrain:#73965a"></i>Grassland <b>1×</b></div><div><i style="--terrain:#c9aa6c"></i>Desert <b>1.25×</b></div><div><i style="--terrain:#716b66"></i>Mountain <b>2×</b></div><div><i style="--terrain:#dbe9eb"></i>Snow <b>5×</b></div></div>
           </aside>
         </div>
-        <footer class="setup-footer"><span>Original strategy prototype</span><span>Mouse: rotate · Wheel: zoom · F: fullscreen</span></footer>
+        <footer class="setup-footer"><span>Original strategy prototype</span><span>Left: inspect · Right: command · Wheel: zoom · F: fullscreen</span></footer>
       </section>
 
       <section id="hud" class="hud hidden">
@@ -110,7 +111,7 @@ export class GameUI {
           <button data-panel="help" title="Help"><span>?</span><small>Guide</small></button>
         </nav>
 
-        <div class="attack-control glass-panel"><div><span>Attack force</span><strong id="attack-output">35%</strong></div><input id="attack-population" aria-label="Attack population percentage" type="range" min="1" max="99" step="1" value="35"><small>Choose exactly 1–99% for land and naval attacks</small></div>
+        <div class="attack-control glass-panel"><div><span>Attack force</span><strong id="attack-output">35%</strong></div><input id="attack-population" aria-label="Attack population percentage" type="range" min="1" max="99" step="1" value="35"><small>Left-click to inspect · right-click to commit 1–99%</small></div>
 
         <aside id="inspector" class="inspector glass-panel"></aside>
         <section id="panel" class="game-panel glass-panel hidden"></section>
@@ -153,14 +154,20 @@ export class GameUI {
         this.root.querySelectorAll("[data-speed]").forEach((element) => element.classList.toggle("active", element === target));
         return;
       }
+      if (target.dataset.reason) {
+        this.showToast(target.dataset.reason, true);
+        return;
+      }
       if (target.dataset.building) {
         this.pending = { type: "build", building: target.dataset.building as BuildingType };
         this.panel = null;
-        this.showToast(`Select owned land for ${BUILDINGS[this.pending.building].name}.`);
+        this.showToast(`Left-click empty owned land for ${BUILDINGS[this.pending.building].name}.`);
         return;
       }
       if (target.dataset.tech) {
-        this.simulation.command({ type: "research", techId: target.dataset.tech });
+        const tech = TECHS.find((item) => item.id === target.dataset.tech);
+        const success = this.simulation.command({ type: "research", techId: target.dataset.tech });
+        this.showToast(success ? `${tech?.name ?? "Technology"} researched.` : this.simulation.commandFailure() || "Research unavailable.", !success);
         this.renderPanel();
         return;
       }
@@ -179,10 +186,10 @@ export class GameUI {
       const action = target.dataset.action;
       if (action === "attack") {
         this.pending = { type: "attack" };
-        this.showToast("Click neutral, tribal, or enemy land to open an attack front.");
+        this.showToast("Left-click a target to inspect it, then right-click to open the attack front.");
       } else if (action === "fleet") {
         this.pending = { type: "fleet" };
-        this.showToast("Choose coastal land across the water to launch a fleet.");
+        this.showToast("Left-click a distant coast to inspect it, then right-click to launch a fleet.");
       } else if (action === "confirm-spawn") this.simulation.command({ type: "confirm_spawn" });
       else if (action === "save") {
         this.simulation.save();
@@ -251,20 +258,63 @@ export class GameUI {
       if (!success) this.showToast("Choose non-snow land away from other Capitals.", true);
       return true;
     }
-    if (!this.pending) {
-      if (this.simulation.mode !== "playing" || this.world.terrain[cell] === TerrainKind.Ocean || this.simulation.owner[cell] === this.simulation.playerId) return false;
-      this.simulation.setSelectedCell(cell);
-      const success = this.simulation.command({ type: "attack", cell, commitment: this.attackCommitment });
-      this.showToast(success ? `Attack ordered with ${Math.round(this.attackCommitment * 100)}% population.` : "No connected land front reaches that target. Use Fleet for an overseas landing.", !success);
+    this.simulation.setSelectedCell(cell);
+    if (!this.pending || this.simulation.mode !== "playing") return false;
+    if (this.pending.type === "attack" || this.pending.type === "fleet") {
+      this.showToast(`Target selected. Right-click to ${this.pending.type === "fleet" ? "launch the fleet" : "attack"}.`);
       return true;
     }
-    let success = false;
+    const pending = this.pending;
+    const success = pending.type === "build"
+      ? this.simulation.command({ type: "build", cell, building: pending.building })
+      : this.simulation.command({ type: "launch", cell, missile: pending.missile });
+    this.showToast(
+      success
+        ? pending.type === "build" ? `${BUILDINGS[pending.building].name} construction started.` : `${pending.missile.toUpperCase()} launch sequence started.`
+        : this.simulation.commandFailure() || "That order is not valid here.",
+      !success,
+    );
+    if (success) this.pending = null;
+    return true;
+  }
+
+  handleCommandCell(cell: number): boolean {
+    if (this.simulation.mode !== "playing") return false;
     this.simulation.setSelectedCell(cell);
-    if (this.pending.type === "attack") success = this.simulation.command({ type: "attack", cell, commitment: this.attackCommitment });
-    else if (this.pending.type === "fleet") success = this.simulation.command({ type: "naval_attack", cell, commitment: this.attackCommitment });
-    else if (this.pending.type === "build") success = this.simulation.command({ type: "build", cell, building: this.pending.building });
-    else success = this.simulation.command({ type: "launch", cell, missile: this.pending.missile });
-    this.showToast(success ? `${this.pending.type === "fleet" ? "Fleet launched" : "Order accepted"} with ${Math.round(this.attackCommitment * 100)}% attack force.` : this.world.terrain[cell] === TerrainKind.Ocean ? "Water cannot be claimed. Fleets must target coastal land." : "That order is not valid here.", !success);
+    if (this.world.terrain[cell] === TerrainKind.Ocean) {
+      this.showToast("Water cannot be claimed. Right-click coastal land to launch a fleet.", true);
+      return true;
+    }
+    if (this.simulation.owner[cell] === this.simulation.playerId) {
+      this.showToast("That territory already belongs to your nation.", true);
+      return true;
+    }
+    const pending = this.pending;
+    if (pending?.type === "build") {
+      this.showToast("Buildings are placed with left-click on empty owned land.", true);
+      return true;
+    }
+    let order: "attack" | "fleet" | "missile";
+    if (pending?.type === "attack") order = "attack";
+    else if (pending?.type === "fleet") order = "fleet";
+    else if (pending?.type === "missile") order = "missile";
+    else order = this.simulation.canAttackByLand(this.simulation.playerId, cell) ? "attack" : "fleet";
+    const pendingMissile = pending?.type === "missile" ? pending.missile : "atomic";
+    const success = order === "attack"
+      ? this.simulation.command({ type: "attack", cell, commitment: this.attackCommitment })
+      : order === "fleet"
+        ? this.simulation.command({ type: "naval_attack", cell, commitment: this.attackCommitment })
+        : this.simulation.command({ type: "launch", cell, missile: pendingMissile });
+    this.showToast(
+      success
+        ? order === "fleet"
+          ? `Fleet launched with ${Math.round(this.attackCommitment * 100)}% population.`
+          : order === "attack"
+            ? `Attack ordered with ${Math.round(this.attackCommitment * 100)}% population.`
+            : "Strategic launch sequence started."
+        : this.simulation.commandFailure() || "That order is not valid here.",
+      !success,
+    );
     if (success) this.pending = null;
     return true;
   }
@@ -291,15 +341,17 @@ export class GameUI {
     const player = this.simulation.nations[this.simulation.playerId - 1];
     const close = `<button class="panel-close" data-action="close-panel">×</button>`;
     if (this.panel === "build") {
-      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Nation building</p><h2>Construction</h2><span>Pay upfront. Sites build in real time and may be captured.</span></div><div class="card-list">${Object.values(BUILDINGS).filter((item) => item.type !== "mars").map((item) => {
+      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Nation building</p><h2>Construction</h2><span>Treasury: ${Math.floor(player?.money ?? 0).toLocaleString()} ¤ · choose a building, then left-click empty owned land.</span></div><div class="card-list">${Object.values(BUILDINGS).filter((item) => item.type !== "mars").map((item) => {
         const locked = ERA_ORDER.indexOf(player?.era ?? "Ancient") < ERA_ORDER.indexOf(item.era);
-        return `<button class="system-card" data-building="${item.type}" ${locked ? "disabled" : ""}><i>${item.icon}</i><div><strong>${item.name}${item.wonder ? " · Wonder" : ""}</strong><small>${item.description}</small><span>${item.cost.toLocaleString()} ¤ · ${item.buildSeconds}s · ${item.era}</span></div></button>`;
+        const reason = locked ? `Unlocks in the ${item.era} Era.` : (player?.money ?? 0) < item.cost ? `Need ${Math.ceil(item.cost - (player?.money ?? 0)).toLocaleString()} more ¤.` : "";
+        return `<button class="system-card ${reason ? "unavailable" : ""}" data-building="${item.type}" ${reason ? `data-reason="${escapeHtml(reason)}"` : ""}><i>${item.icon}</i><div><strong>${item.name}${item.wonder ? " · Wonder" : ""}</strong><small>${item.description}</small><span>${item.cost.toLocaleString()} ¤ · ${item.buildSeconds}s · ${item.era}${reason ? ` · ${escapeHtml(reason)}` : ""}</span></div></button>`;
       }).join("")}</div>`;
     } else if (this.panel === "tech") {
       const available = TECHS.filter((tech) => tech.era === player?.era);
-      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">${escapeHtml(player?.era ?? "Ancient")} Era</p><h2>Technology</h2><span>Research three technologies to advance to the next era.</span></div><div class="tech-grid">${available.map((tech) => {
+      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">${escapeHtml(player?.era ?? "Ancient")} Era</p><h2>Technology</h2><span>Available: ${Math.floor(player?.research ?? 0)} RP · research three technologies to advance.</span></div><div class="tech-grid">${available.map((tech) => {
         const done = player?.techs.includes(tech.id);
-        return `<button class="tech-card ${done ? "done" : ""}" data-tech="${tech.id}" ${done ? "disabled" : ""}><strong>${tech.name}</strong><small>${tech.description}</small><span>${done ? "Researched" : `${tech.cost} RP`}</span></button>`;
+        const reason = !done && (player?.research ?? 0) < tech.cost ? `Need ${Math.ceil(tech.cost - (player?.research ?? 0))} more RP.` : "";
+        return `<button class="tech-card ${done ? "done" : ""} ${reason ? "unavailable" : ""}" data-tech="${tech.id}" ${done ? "disabled" : ""} ${reason ? `data-reason="${escapeHtml(reason)}"` : ""}><strong>${tech.name}</strong><small>${tech.description}</small><span>${done ? "Researched" : `${tech.cost} RP${reason ? ` · ${escapeHtml(reason)}` : ""}`}</span></button>`;
       }).join("")}</div>${this.simulation.config.devMode ? `<div class="dev-row"><button data-action="dev-resources">+ Resources</button><button data-action="dev-era">Advance era</button></div>` : ""}`;
     } else if (this.panel === "diplomacy") {
       const target = this.simulation.nations[this.simulation.selectedNation - 1];
@@ -307,8 +359,14 @@ export class GameUI {
     } else if (this.panel === "strategic") {
       panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Modern & Space eras</p><h2>Strategic command</h2><span>Missiles require a completed Silo. SAMs intercept automatically.</span></div><div class="weapon-list"><button data-missile="atomic"><i>△</i><div><strong>Atomic missile</strong><small>150 km blast · 90s fallout</small><span>6,000 ¤</span></div></button><button data-missile="hydrogen"><i>▲</i><div><strong>Hydrogen missile</strong><small>300 km blast · 150s fallout</small><span>12,000 ¤</span></div></button><button data-missile="mirv"><i>✣</i><div><strong>MIRV</strong><small>Five independent warheads</small><span>21,000 ¤</span></div></button></div><button class="mars-button" data-action="mars"><span>◉</span><div><strong>Begin Mars Base project</strong><small>Requires Mars Habitation · 300 seconds · 18,000 ¤</small></div></button>`;
     } else {
-      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Field guide</p><h2>Commanding your nation</h2></div><div class="guide-list"><article><b>01</b><div><strong>Click to expand</strong><p>Click neutral, tribal, or enemy land to attack immediately. The Attack Force slider controls the population commitment.</p></div></article><article><b>02</b><div><strong>Cross the oceans</strong><p>Choose Fleet, then coastal land across the water. Fleets launch from your nearest coastline or completed Port and create a beachhead if they win.</p></div></article><article><b>03</b><div><strong>Complete encirclements</strong><p>Surround one connected enemy pocket for 10 seconds to reduce its final defense to 10%. A working Port preserves coastal supply.</p></div></article><article><b>04</b><div><strong>Win Earth or Mars</strong><p>Control 70% of land or finish the five-minute Mars Base project.</p></div></article></div>`;
+      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Field guide</p><h2>Commanding your nation</h2></div><div class="guide-list"><article><b>01</b><div><strong>Select, then command</strong><p>Left-click to inspect any territory. Right-click neutral, tribal, or enemy land to attack with the force shown on the slider.</p></div></article><article><b>02</b><div><strong>Cross the oceans</strong><p>Right-click distant coastal land to send a fleet automatically, or choose Fleet first. Fleets launch from your nearest coastline or completed Port.</p></div></article><article><b>03</b><div><strong>Complete encirclements</strong><p>Surround one connected enemy pocket for 10 seconds to reduce its final defense to 10%. A working Port preserves coastal supply.</p></div></article><article><b>04</b><div><strong>Win Earth or Mars</strong><p>Control 70% of land or finish the five-minute Mars Base project.</p></div></article></div>`;
     }
+    this.lastPanelRenderKey = this.panelRenderKey();
+  }
+
+  private panelRenderKey(): string {
+    const player = this.simulation.nations[this.simulation.playerId - 1];
+    return `${this.panel}:${player?.era}:${player?.techs.join(",")}:${this.simulation.selectedNation}:${this.simulation.buildings.length}`;
   }
 
   update(summary: GameSummary): void {
@@ -327,14 +385,14 @@ export class GameUI {
     const spawn = this.root.querySelector<HTMLElement>("#spawn-banner")!;
     spawn.classList.toggle("hidden", summary.mode !== "spawn");
     if (summary.spawnSeconds !== undefined) this.text("spawn-time", summary.spawnSeconds.toFixed(1));
-    const key = `${summary.tick}:${summary.selectedCell}:${summary.events.at(-1)?.id ?? 0}:${this.panel}`;
+    const key = `${Math.floor(summary.tick / 2)}:${summary.selectedCell}:${summary.events.at(-1)?.id ?? 0}`;
     if (key !== this.lastRenderKey) {
       this.lastRenderKey = key;
       this.renderInspector(summary);
       this.renderEvents(summary);
       this.renderTutorial(summary);
-      if (this.panel) this.renderPanel();
     }
+    if (this.panel && this.panelRenderKey() !== this.lastPanelRenderKey) this.renderPanel();
     const end = this.root.querySelector<HTMLElement>("#end-screen")!;
     end.classList.toggle("hidden", summary.mode !== "victory" && summary.mode !== "defeat");
     if (summary.mode === "victory" || summary.mode === "defeat") {
@@ -348,7 +406,7 @@ export class GameUI {
     const inspector = this.root.querySelector<HTMLElement>("#inspector")!;
     const cell = summary.selectedCell;
     if (cell < 0) {
-      inspector.innerHTML = `<p class="eyebrow">World map</p><h3>Select a territory</h3><small>Click the globe to inspect terrain, nations, structures, and supply.</small>`;
+      inspector.innerHTML = `<p class="eyebrow">World map</p><h3>Select a territory</h3><small>Left-click to inspect. Right-click hostile or neutral land to send the selected force.</small>`;
       return;
     }
     const terrain = TERRAIN_INFO[this.world.terrain[cell] as TerrainKind];

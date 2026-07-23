@@ -2,8 +2,11 @@ import { feature } from "topojson-client";
 import atlas from "world-atlas/land-50m.json";
 import { TerrainKind, WORLD_HEIGHT, WORLD_WIDTH, type WorldData } from "./types";
 
-const VISUAL_WIDTH = 1440;
-const VISUAL_HEIGHT = 720;
+const VISUAL_WIDTH = 1920;
+const VISUAL_HEIGHT = 960;
+// Forest climate data remains available in TerrainKind/TERRAIN_INFO for a future
+// biome pass. The current prototype intentionally renders those regions as open land.
+const FORESTS_ENABLED = false;
 
 type Geometry = { type: "Polygon" | "MultiPolygon"; coordinates: number[][][] | number[][][][] };
 
@@ -74,7 +77,7 @@ function classifyTerrain(lon: number, lat: number, noise: number, moisture: numb
   const congo = softBand(lon, 4, 38, 10) * softBand(lat, -17, 13, 8);
   const southeastAsia = softBand(lon, 84, 157, 16) * softBand(lat, -18, 31, 12);
   const rainforestBias = Math.max(amazon, congo, southeastAsia, tropicalWet);
-  if (rainforestBias > 0.28 || (absLat < 58 && moisture + noise > 0.92)) return TerrainKind.Forest;
+  if (FORESTS_ENABLED && (rainforestBias > 0.28 || (absLat < 58 && moisture + noise > 0.92))) return TerrainKind.Forest;
   return TerrainKind.Open;
 }
 

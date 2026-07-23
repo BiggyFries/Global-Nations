@@ -11,7 +11,7 @@ npm install
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173`. Choose a preset, deploy, select or accept a Capital, then confirm the spawn. Drag to rotate the globe and use the wheel to zoom. Click non-owned land to attack immediately, adjust the bottom Attack Force slider from 1–99% to choose the committed population, or choose Fleet and click a distant coast to launch a naval landing. Ocean cells can be inspected but never owned. Use the left action dock for construction, technology, diplomacy, strategic weapons, and the guide. Press `F` for fullscreen.
+Open `http://127.0.0.1:5173`. Choose a preset, deploy, select or accept a Capital, then confirm the spawn. Drag to rotate the globe and use the wheel to zoom. Left-click to inspect or select; right-click non-owned land to attack or automatically dispatch a fleet to a distant coast. The bottom Attack Force slider commits 1–99% of the nation's population. Ocean cells can be inspected but never owned. Choose a structure and then left-click empty owned land to build it. Use the left action dock for technology, diplomacy, strategic weapons, and the guide. Press `F` for fullscreen.
 
 Developer mode on the setup screen exposes resource and era shortcuts for quickly testing late-game systems.
 
@@ -26,10 +26,10 @@ npm run test:scale
 npm run test:public
 ```
 
-The browser tests expect Google Chrome at its standard macOS application path. `test:e2e` covers setup, construction, era progression, Missile Silo and SAM construction, a nuclear flight and impact, a successful SAM interception, fallout, build UI, save/load, text-state output, and browser console errors. `test:interactions` exercises the Attack Force slider, canvas click-to-attack, immutable water, Capital focus, Fleet transit, and beachhead resolution. `test:scale` creates 100 full nations plus 200 tribes and checks 100 simulation ticks against the 100 ms tick budget.
+The browser tests expect Google Chrome at its standard macOS application path. `test:e2e` covers setup, construction and research through the real UI, era progression, Missile Silo and SAM construction, a nuclear flight and impact, successful interception, fallout, save/load, text-state output, and browser console errors. `test:interactions` exercises left-selection/right-command behavior, 1–99% attack forces, moving front labels, immutable water, expanded zoom limits, Capital focus, Fleet transit, and beachhead resolution. `test:scale` creates 100 full nations plus 200 tribes and checks 100 simulation ticks against the 100 ms tick budget.
 
 ## Current scope
 
-This repository is a playable vertical slice, not the finished public multiplayer game. The globe combines a lightweight 360×180 deterministic ownership grid with a 1440×720 Natural Earth 50m visual terrain/elevation layer, a displaced 384×192 sphere mesh, and animated GPU water shading. The current land biomes are grassland, desert, forest, tundra, mountain, and snow/ice. The architecture keeps world topology behind shared interfaces, but the production six-face 1024×1024 equal-area cube-sphere, authoritative network room service, binary protocol, Web Worker transport, source-data map pipeline, moderation backend, and public deployment remain later milestones.
+This repository is a playable vertical slice, not the finished public multiplayer game. The globe combines a lightweight 480×240 deterministic ownership grid with a 1920×960 Natural Earth 50m visual terrain/elevation layer, a displaced 512×256 sphere mesh, animated GPU water, and a lightweight moving cloud layer. Active land biomes are grassland, desert, tundra, mountain, and snow/ice. Forest enum, balance, and climate-bias data remain in the code but forest generation is disabled for this pass. The architecture keeps world topology behind shared interfaces, but the production six-face 1024×1024 equal-area cube-sphere, authoritative network room service, binary protocol, Web Worker transport, source-data map pipeline, moderation backend, and public load testing remain later milestones.
 
 The project intentionally uses original visual design, UI, rules expression, and code. OpenFront and Civilization are treated only as high-level genre references.

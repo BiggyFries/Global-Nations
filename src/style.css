@@ -16,6 +16,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline:2px so
 .nation-label { position:absolute; display:flex; align-items:center; gap:5px; padding:3px 7px; color:#f5fbff; background:rgba(3,11,18,.68); border:1px solid color-mix(in srgb,var(--nation-color),transparent 38%); border-radius:4px; font:600 10px/1 Barlow Condensed,sans-serif; letter-spacing:.06em; text-transform:uppercase; white-space:nowrap; text-shadow:0 1px 2px #000; box-shadow:0 2px 10px rgba(0,0,0,.35); }
 .nation-label.tribe { border-style:dashed; color:#c6c1b7; filter:saturate(.25); }
 .label-emblem { color:var(--nation-color); font-size:9px; }
+.attack-troop-label { position:absolute; z-index:2; padding:4px 7px; border:1px solid rgba(93,196,255,.76); border-radius:10px; color:#dff6ff; background:rgba(6,31,48,.88); box-shadow:0 2px 12px rgba(0,0,0,.55),0 0 12px rgba(60,170,255,.2); font:700 10px/1 Barlow Condensed,sans-serif; letter-spacing:.04em; white-space:nowrap; transition:transform .2s linear; }
+.attack-troop-label.incoming { color:#ffe4df; border-color:rgba(255,105,84,.82); background:rgba(62,18,15,.9); box-shadow:0 2px 12px rgba(0,0,0,.55),0 0 12px rgba(255,76,54,.22); }
 
 .setup-screen { position:fixed; inset:0; z-index:30; padding:clamp(22px,4vh,52px) clamp(28px,6vw,96px); overflow:auto; background:radial-gradient(circle at 73% 35%,rgba(32,115,133,.17),transparent 28%), radial-gradient(circle at 18% 18%,rgba(34,93,118,.16),transparent 35%), linear-gradient(125deg,#04101b,#02070d 68%); }
 .setup-screen:before { content:""; position:fixed; inset:0; opacity:.14; pointer-events:none; background-image:linear-gradient(rgba(83,214,208,.12) 1px,transparent 1px),linear-gradient(90deg,rgba(83,214,208,.12) 1px,transparent 1px); background-size:44px 44px; mask-image:linear-gradient(90deg,#000,transparent 72%); }
@@ -137,7 +139,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline:2px so
 .card-list,.weapon-list { display:flex; flex-direction:column; gap:7px; margin-top:16px; }
 .system-card,.weapon-list button,.mars-button { display:flex; gap:12px; align-items:center; width:100%; padding:11px; text-align:left; border:1px solid var(--line); border-radius:4px; background:rgba(255,255,255,.025); cursor:pointer; }
 .system-card:hover,.weapon-list button:hover,.mars-button:hover { border-color:rgba(83,214,208,.45); background:rgba(83,214,208,.06); }
-.system-card:disabled { filter:grayscale(1); opacity:.35; cursor:not-allowed; }
+.system-card:disabled,.system-card.unavailable,.tech-card.unavailable { filter:grayscale(.65); opacity:.48; }
+.system-card.unavailable,.tech-card.unavailable { cursor:help; }
 .system-card i,.weapon-list i { width:28px; text-align:center; color:var(--gold); font-size:18px; font-style:normal; }
 .system-card strong,.system-card small,.system-card span,.weapon-list strong,.weapon-list small,.weapon-list span,.mars-button strong,.mars-button small { display:block; }
 .system-card strong,.weapon-list strong,.mars-button strong { font:600 11px Barlow Condensed; text-transform:uppercase; letter-spacing:.06em; }
