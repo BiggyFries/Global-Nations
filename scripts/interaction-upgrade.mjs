@@ -17,12 +17,24 @@ page.on("console", (message) => {
 page.on("pageerror", (error) => errors.push(error.message));
 
 await page.goto("http://127.0.0.1:5173", { waitUntil: "networkidle" });
+if (await page.locator("#dev-mode").isChecked()) throw new Error("Testing controls must be disabled by default.");
+await page.evaluate(() => { document.querySelector("#dev-mode").checked = true; });
 await page.click("#start-game");
 await page.click('[data-action="confirm-spawn"]');
 await page.locator("#attack-population").fill("99");
 
+await page.click('[data-panel="tech"]');
+const visibleTechEras = await page.locator(".tech-card em").allTextContents();
+if (!visibleTechEras.length || visibleTechEras.some((era) => era !== "Ancient")) {
+  throw new Error(`Future Era technology leaked into the Ancient panel: ${JSON.stringify(visibleTechEras)}`);
+}
+if (await page.locator('[data-action="dev-era"]').count()) throw new Error("Era-bypass control is still visible.");
+await page.click('[data-action="close-panel"]');
+if (await page.locator("#event-feed").isVisible()) throw new Error("System notifications should not appear in the lower-right communication feed.");
+
 const visualProfile = await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;
+  const activeKinds = [...new Set(simulation.world.visualTerrain)].sort((a, b) => a - b);
   return {
     simulationResolution: `${simulation.world.width}x${simulation.world.height}`,
     visualResolution: `${simulation.world.visualWidth}x${simulation.world.visualHeight}`,
@@ -30,14 +42,20 @@ const visualProfile = await page.evaluate(() => {
     visualForestCells: [...simulation.world.visualTerrain].filter((terrain) => terrain === 3).length,
     tundraCells: [...simulation.world.terrain].filter((terrain) => terrain === 4).length,
     visualTundraCells: [...simulation.world.visualTerrain].filter((terrain) => terrain === 4).length,
+    mountainCells: [...simulation.world.terrain].filter((terrain) => terrain === 5).length,
+    visualMountainCells: [...simulation.world.visualTerrain].filter((terrain) => terrain === 5).length,
+    activeKinds,
     minZoom: globe.controls.minDistance,
     maxZoom: globe.controls.maxDistance,
     pixelRatio: globe.renderer.getPixelRatio(),
+    globeSegments: globe.performanceProfile().globeSegments,
   };
 });
 if (visualProfile.simulationResolution !== "960x480" || visualProfile.visualResolution !== "2880x1440") throw new Error(`World resolution regression: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.forestCells !== 0 || visualProfile.visualForestCells !== 0) throw new Error(`Forest biome is still active: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.tundraCells !== 0 || visualProfile.visualTundraCells !== 0) throw new Error(`Tundra biome is still active: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.mountainCells < 1000 || visualProfile.visualMountainCells < 10000) throw new Error(`Mountain coverage is too sparse: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.activeKinds.some((kind) => ![0, 1, 2, 5, 6].includes(kind))) throw new Error(`Unexpected active biome category: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.minZoom > 3.4 || visualProfile.maxZoom < 15.5 || visualProfile.pixelRatio < 1.5) throw new Error(`Zoom or pixel density regression: ${JSON.stringify(visualProfile)}`);
 
 const attackTarget = await page.evaluate(() => {
@@ -53,16 +71,41 @@ const attackTarget = await page.evaluate(() => {
     return result;
   };
   globe.focusCell(simulation.nations[0].capital);
+  let fallback;
   for (const owned of world.landCells) {
     if (simulation.owner[owned] !== 1) continue;
     for (const cell of neighbors(owned)) {
       if (world.terrain[cell] === 0 || simulation.owner[cell] === 1) continue;
       const point = globe.screenPositionForCell(cell);
-      if (point.visible && point.x > 100 && point.x < 960 && point.y > 100 && point.y < 610) return { cell, point };
+      if (!point.visible || point.x <= 100 || point.x >= 960 || point.y <= 100 || point.y >= 610) continue;
+      fallback ??= { cell, point, deep: false };
+      const ox = owned % world.width;
+      const oy = Math.floor(owned / world.width);
+      const cx = cell % world.width;
+      const cy = Math.floor(cell / world.width);
+      const dx = cx === ox ? 0 : ((cx - ox + world.width) % world.width) === 1 ? 1 : -1;
+      const dy = cy - oy;
+      let target = cell;
+      let valid = true;
+      for (let depth = 0; depth < 7; depth += 1) {
+        const tx = (target % world.width + dx + world.width) % world.width;
+        const ty = Math.floor(target / world.width) + dy;
+        if (ty < 0 || ty >= world.height) { valid = false; break; }
+        const next = ty * world.width + tx;
+        if (world.terrain[next] === 0 || simulation.owner[next] !== simulation.owner[cell]) { valid = false; break; }
+        target = next;
+      }
+      if (!valid) continue;
+      const deepPoint = globe.screenPositionForCell(target);
+      if (deepPoint.visible && deepPoint.x > 100 && deepPoint.x < 960 && deepPoint.y > 100 && deepPoint.y < 610) {
+        return { cell: target, point: deepPoint, deep: true };
+      }
     }
   }
+  if (fallback) return fallback;
   throw new Error("No visible adjacent attack target");
 });
+if (!attackTarget.deep) throw new Error(`Could not exercise a deep connected-region click: ${JSON.stringify(attackTarget)}`);
 await page.mouse.click(attackTarget.point.x, attackTarget.point.y);
 const selectedOnly = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (selectedOnly.player.activeFronts !== 0) throw new Error("Left-click issued an attack instead of only selecting.");
@@ -75,6 +118,7 @@ const attackState = await page.evaluate(() => JSON.parse(window.render_game_to_t
 if (attackState.attackCommitment !== 0.99 || attackState.player.activeFronts !== 1 || attackState.selected.cell !== attackTarget.cell) {
   throw new Error(`Right-click attack failed: ${JSON.stringify({ attackTarget, attackState })}`);
 }
+if (attackState.attackFronts[0].frontCell === attackTarget.cell) throw new Error("Deep click was not resolved back to a reachable border front.");
 const attackLabel = await page.locator(".attack-troop-label:visible").textContent();
 if (!attackLabel || !attackLabel.match(/\d/)) throw new Error("Committed population label did not appear at the attack front.");
 if (attackState.player.population >= 7600) throw new Error(`Attack population was not reserved from the home population: ${JSON.stringify(attackState.player)}`);

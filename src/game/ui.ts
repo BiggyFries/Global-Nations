@@ -1,6 +1,6 @@
 import { BUILDINGS, ERA_ORDER, TECHS, TERRAIN_INFO } from "./data";
 import type { RoomSimulation } from "./simulation";
-import { TerrainKind, type BuildingType, type GameConfig, type GameSummary, type MissileKind, type WorldData } from "./types";
+import { TICKS_PER_SECOND, TerrainKind, type BuildingType, type GameConfig, type GameSummary, type MissileKind, type WorldData } from "./types";
 import { neighbors } from "./world";
 
 type Panel = "build" | "tech" | "diplomacy" | "strategic" | "help" | null;
@@ -80,7 +80,7 @@ export class GameUI {
                 <button data-color="#ff8c42" class="color-swatch" style="--swatch:#ff8c42"></button>
               </div></div>
             </div>
-            <label class="dev-toggle"><input id="dev-mode" type="checkbox" checked><span></span><div><strong>Testing controls</strong><small>Enable era and resource shortcuts for this prototype.</small></div></label>
+            <label class="dev-toggle"><input id="dev-mode" type="checkbox"><span></span><div><strong>Testing controls</strong><small>Enable resource shortcuts for automated prototype testing.</small></div></label>
             <div class="launch-row"><button id="resume-game" class="secondary-button hidden">Resume save</button><button id="start-game" class="launch-button">Enter the world <span>→</span></button></div>
           </div>
           <aside class="world-brief glass-panel">
@@ -441,7 +441,7 @@ export class GameUI {
         const done = player?.techs.includes(tech.id);
         const reason = !done && (player?.research ?? 0) < tech.cost ? `Need ${Math.ceil(tech.cost - (player?.research ?? 0))} more RP.` : "";
         return `<button class="tech-card ${done ? "done" : ""} ${reason ? "unavailable" : ""}" data-tech="${tech.id}" ${done ? "disabled" : ""} ${reason ? `data-reason="${escapeHtml(reason)}"` : ""}><em>${tech.era}</em><strong>${tech.name}</strong><small>${tech.description}</small><span>${done ? "Researched" : `${tech.cost} RP${reason ? ` · ${escapeHtml(reason)}` : ""}`}</span></button>`;
-      }).join("")}</div>${this.simulation.config.devMode ? `<div class="dev-row"><button data-action="dev-resources">+ Resources</button><button data-action="dev-era">Advance era</button></div>` : ""}`;
+      }).join("")}</div>${this.simulation.config.devMode ? `<div class="dev-row"><button data-action="dev-resources">+ Testing resources</button></div>` : ""}`;
     } else if (this.panel === "diplomacy") {
       const target = this.simulation.nations[this.simulation.selectedNation - 1];
       panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Foreign affairs</p><h2>Diplomacy</h2><span>${target && target.id !== player?.id ? `Selected: ${escapeHtml(target.name)}` : "Select another full nation on the globe."}</span></div>${target && target.id !== player?.id && target.kind !== "tribe" ? `<div class="diplomacy-actions"><button data-diplomacy="trade" data-nation="${target.id}">Open trade</button><button data-diplomacy="alliance" data-nation="${target.id}">Offer alliance</button><button data-diplomacy="break" data-nation="${target.id}" class="danger-button">Break agreements</button></div>` : ""}`;
@@ -559,7 +559,9 @@ export class GameUI {
 
   private renderEvents(summary: GameSummary): void {
     const feed = this.root.querySelector<HTMLElement>("#event-feed")!;
-    feed.innerHTML = summary.events.slice(-5).reverse().map((event) => `<div class="event ${event.tone}"><i></i><span>${escapeHtml(event.message)}</span><small>${Math.floor(event.tick / 10)}s</small></div>`).join("");
+    const visible = summary.events.filter((event) => event.feed).slice(-5).reverse();
+    feed.innerHTML = visible.map((event) => `<div class="event ${event.tone}"><i></i><span>${escapeHtml(event.message)}</span><small>${Math.floor(event.tick / TICKS_PER_SECOND)}s</small></div>`).join("");
+    feed.classList.toggle("hidden", visible.length === 0);
   }
 
   private renderTutorial(summary: GameSummary): void {

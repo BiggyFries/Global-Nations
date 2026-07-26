@@ -212,6 +212,61 @@ describe("land and naval expansion", () => {
     expect(player.population).toBe(99);
   });
 
+  it("routes a click inside a connected territory component to the nearest reachable border", () => {
+    const world = landWorld(14, 3);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Route Tester");
+    const row = world.width;
+    player.capital = row + 1;
+    simulation.nations.push(player);
+    simulation.owner[row + 1] = player.id;
+    simulation.owner[row + 2] = player.id;
+    simulation.mode = "playing";
+
+    const deepTarget = row + 8;
+    expect(simulation.command({ type: "attack", cell: deepTarget, commitment: 0.2 })).toBe(true);
+    expect(simulation.attacks[0].targetCell).toBe(deepTarget);
+    expect(simulation.attacks[0].frontCell).toBe(row + 3);
+    simulation.step(1);
+    expect(simulation.owner[row + 3]).toBe(player.id);
+  });
+
+  it("does not route a land attack across a disconnected water gap", () => {
+    const world = landWorld(14, 3);
+    const row = world.width;
+    for (let y = 0; y < world.height; y += 1) {
+      world.terrain[y * world.width] = TerrainKind.Ocean;
+      world.terrain[y * world.width + 4] = TerrainKind.Ocean;
+    }
+    world.landCells = world.landCells.filter((cell) => world.terrain[cell] !== TerrainKind.Ocean);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Island Tester");
+    player.capital = row + 1;
+    simulation.nations.push(player);
+    simulation.owner[row + 1] = player.id;
+    simulation.owner[row + 2] = player.id;
+    simulation.mode = "playing";
+
+    expect(simulation.command({ type: "attack", cell: row + 8, commitment: 0.2 })).toBe(false);
+    expect(simulation.commandFailure()).toContain("Fleet");
+  });
+
+  it("produces one-second compact network frames with ownership deltas", () => {
+    const world = landWorld(6, 3);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Delta Tester");
+    simulation.nations.push(player);
+    simulation.owner[7] = player.id;
+    simulation.mode = "playing";
+    expect(simulation.command({ type: "attack", cell: 8, commitment: 0.2 })).toBe(true);
+    simulation.step(10);
+    const frame = simulation.createNetworkFrame();
+    expect(simulation.networkFrameDue()).toBe(true);
+    expect(frame.ownerDeltas.some(([cell, owner]) => cell === 8 && owner === player.id)).toBe(true);
+    expect(frame.nations).toHaveLength(1);
+    expect(frame.tick).toBe(10);
+  });
+
   it("retreats every independent front and returns surviving troops with the withdrawal loss", () => {
     const world = landWorld(6, 3);
     const simulation = new RoomSimulation(world);

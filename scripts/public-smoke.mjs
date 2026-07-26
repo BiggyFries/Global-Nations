@@ -2,7 +2,7 @@ import { chromium } from "playwright";
 import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-const gameUrl = process.argv[2] ?? "https://biggyfries.github.io/Global-Nations/";
+const gameUrl = process.argv[2] ?? "https://global-nations-game.msboe651999.chatgpt.site/";
 const output = new URL("../artifacts/public-smoke/", import.meta.url);
 await mkdir(output, { recursive: true });
 const shot = (name) => fileURLToPath(new URL(name, output));

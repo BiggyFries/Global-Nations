@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BUILDINGS, TERRAIN_INFO } from "./data";
-import { TerrainKind, type AttackFront, type Building, type EncirclementStatus, type Missile, type Nation, type NavalExpedition, type TradeShip, type Warship, type WorldData } from "./types";
+import { TerrainKind, type AttackFront, type Building, type EncirclementStatus, type GameSummary, type Missile, type Nation, type NavalExpedition, type TradeShip, type Warship, type WorldData } from "./types";
 import { cellToLonLat, lonLatToCell, neighbors } from "./world";
 import type { RoomSimulation } from "./simulation";
 
@@ -27,6 +27,26 @@ function setPixel(data: Uint8ClampedArray, index: number, color: THREE.Color, al
   data[index * 4 + 1] = Math.round(toDisplay(color.g) * 255);
   data[index * 4 + 2] = Math.round(toDisplay(color.b) * 255);
   data[index * 4 + 3] = Math.round(alpha * 255);
+}
+
+function rasterHash(x: number, y: number, seed: number): number {
+  let value = Math.imul(x + seed * 101, 374761393) ^ Math.imul(y + seed * 37, 668265263);
+  value = Math.imul(value ^ (value >>> 13), 1274126177);
+  return ((value ^ (value >>> 16)) >>> 0) / 4294967295;
+}
+
+function rasterNoise(x: number, y: number, scale: number, seed: number): number {
+  const sx = x / scale;
+  const sy = y / scale;
+  const x0 = Math.floor(sx);
+  const y0 = Math.floor(sy);
+  const tx0 = sx - x0;
+  const ty0 = sy - y0;
+  const tx = tx0 * tx0 * (3 - 2 * tx0);
+  const ty = ty0 * ty0 * (3 - 2 * ty0);
+  const top = rasterHash(x0, y0, seed) * (1 - tx) + rasterHash(x0 + 1, y0, seed) * tx;
+  const bottom = rasterHash(x0, y0 + 1, seed) * (1 - tx) + rasterHash(x0 + 1, y0 + 1, seed) * tx;
+  return top * (1 - ty) + bottom * ty;
 }
 
 function missilePosition(missile: Missile, tick: number, world: WorldData): THREE.Vector3 {
@@ -84,11 +104,13 @@ export class GlobeRenderer {
   private lastMissileSignature = "";
   private lastShipSignature = "";
   private lastLabelSignature = "";
+  private lastEntityTick = -1;
   private ownershipVisible = true;
+  private ownershipTextureUploads = 0;
 
   constructor(private readonly host: HTMLElement, readonly world: WorldData, private readonly simulation: RoomSimulation) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(3, Math.max(1.5, window.devicePixelRatio)));
+    this.renderer.setPixelRatio(Math.min(1.85, Math.max(1.5, window.devicePixelRatio)));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.42;
@@ -119,7 +141,7 @@ export class GlobeRenderer {
     this.ownerTexture = new THREE.CanvasTexture(this.ownerCanvas);
     this.ownerTexture.colorSpace = THREE.SRGBColorSpace;
     this.ownerTexture.wrapS = THREE.RepeatWrapping;
-    this.ownerTexture.minFilter = THREE.LinearFilter;
+    this.ownerTexture.minFilter = THREE.NearestFilter;
     this.ownerTexture.magFilter = THREE.NearestFilter;
 
     const material = new THREE.ShaderMaterial({
@@ -142,8 +164,10 @@ export class GlobeRenderer {
           vUv = uv;
           vElevation = texture2D(elevationMap, uv).r;
           vNormalW = normalize(normalMatrix * normal);
-          float relief = pow(max(0.0, vElevation), 1.55);
-          vec3 displaced = position * (1.0 + relief * 0.075);
+          float relief = pow(max(0.0, vElevation), 1.42);
+          // Roughly twenty times real-world relief: unmistakable at close zoom
+          // without turning long ranges such as the Andes into vertical walls.
+          vec3 displaced = position * (1.0 + relief * 0.028);
           vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
           vPositionW = worldPos.xyz;
           gl_Position = projectionMatrix * viewMatrix * worldPos;
@@ -172,16 +196,16 @@ export class GlobeRenderer {
           float landMask = step(0.004, vElevation);
           vec3 color = terrain.rgb;
           color = mix(color, sqrt(max(color, vec3(0.0))), mix(0.08, 0.3, landMask));
-          if (showOwnership > 0.5 && own.a > 0.92) {
+          if (showOwnership > 0.5 && landMask > 0.5 && own.a > 0.92) {
             float gray = dot(color, vec3(0.299, 0.587, 0.114));
             float pulse = 0.88 + 0.055 * sin(time * 1.7 + vUv.x * 42.0);
             color = mix(color, vec3(gray * pulse), 0.72);
-          } else if (showOwnership > 0.5 && own.a > 0.82) {
+          } else if (showOwnership > 0.5 && landMask > 0.5 && own.a > 0.82) {
             float stripe = step(0.5, fract((vUv.x + vUv.y) * 160.0));
             color = mix(color, vec3(0.9, 0.16, 0.045), 0.48 + stripe * 0.16);
-          } else if (showOwnership > 0.5 && own.a > 0.70) {
+          } else if (showOwnership > 0.5 && landMask > 0.5 && own.a > 0.70) {
             color = mix(color, own.rgb, 0.45);
-          } else if (showOwnership > 0.5 && own.a > 0.02) {
+          } else if (showOwnership > 0.5 && landMask > 0.5 && own.a > 0.02) {
             color = mix(color, own.rgb, own.a > 0.57 ? 0.38 : 0.3);
           }
 
@@ -190,7 +214,7 @@ export class GlobeRenderer {
           vec4 up = texture2D(ownerMap, vUv + vec2(0.0, ownerTexel.y * 0.55));
           vec4 down = texture2D(ownerMap, vUv - vec2(0.0, ownerTexel.y * 0.55));
           float edge = max(max(ownerDelta(own, left), ownerDelta(own, right)), max(ownerDelta(own, up), ownerDelta(own, down)));
-          if (showOwnership > 0.5 && own.a > 0.02) {
+          if (showOwnership > 0.5 && landMask > 0.5 && own.a > 0.02) {
             vec3 borderColor = own.a > 0.92 ? vec3(0.25, 0.22, 0.16) : own.a > 0.60 && own.a < 0.70 ? mix(own.rgb, vec3(1.0), 0.5) : vec3(0.95);
             color = mix(color, borderColor, edge * (own.a > 0.60 && own.a < 0.70 ? 0.4 : 0.28));
           }
@@ -201,14 +225,12 @@ export class GlobeRenderer {
           float eRight = texture2D(elevationMap, vUv + vec2(terrainTexel.x, 0.0)).r;
           float eUp = texture2D(elevationMap, vUv + vec2(0.0, terrainTexel.y)).r;
           float eDown = texture2D(elevationMap, vUv - vec2(0.0, terrainTexel.y)).r;
-          float coast = (1.0 - landMask) * step(0.004, max(max(eLeft, eRight), max(eUp, eDown)));
-          color = mix(color, vec3(0.035, 0.29, 0.43), coast * 0.72);
           float waveA = sin(vUv.x * 260.0 + vUv.y * 95.0 + time * 0.78);
           float waveB = sin(vUv.x * 173.0 - vUv.y * 151.0 - time * 0.52);
           float waveC = sin(vUv.x * 91.0 + vUv.y * 207.0 + time * 0.31);
           float waves = (waveA + waveB + waveC) / 3.0;
           color *= 1.0 + (1.0 - landMask) * waves * 0.045;
-          float relief = clamp(0.94 + (eLeft - eRight) * 5.8 + (eDown - eUp) * 4.2, 0.48, 1.52);
+          float relief = clamp(0.92 + (eLeft - eRight) * 8.2 + (eDown - eUp) * 6.4, 0.54, 1.38);
           float diffuse = 0.82 + max(0.0, dot(vNormalW, lightDir)) * 0.24 + max(0.0, dot(vNormalW, viewDir)) * 0.3;
           float specular = (1.0 - landMask) * pow(max(0.0, dot(reflect(-lightDir, vNormalW), viewDir)), 54.0) * (0.22 + max(0.0, waves) * 0.09);
           float rim = pow(1.0 - max(0.0, dot(normalize(vNormalW), viewDir)), 2.2);
@@ -221,7 +243,7 @@ export class GlobeRenderer {
         }
       `,
     });
-    this.globe = new THREE.Mesh(new THREE.SphereGeometry(GLOBE_RADIUS, 768, 384), material);
+    this.globe = new THREE.Mesh(new THREE.SphereGeometry(GLOBE_RADIUS, 512, 256), material);
     this.globe.rotation.y = -Math.PI / 2;
     this.scene.add(this.globe);
 
@@ -245,7 +267,7 @@ export class GlobeRenderer {
       new THREE.MeshBasicMaterial({
         map: this.createCloudTexture(),
         transparent: true,
-        opacity: 0.14,
+        opacity: 0.09,
         depthWrite: false,
         blending: THREE.NormalBlending,
       }),
@@ -326,24 +348,56 @@ export class GlobeRenderer {
     canvas.height = this.world.visualHeight ?? this.world.height;
     const ctx = canvas.getContext("2d")!;
     const image = ctx.createImageData(canvas.width, canvas.height);
-    const colors = new Map<TerrainKind, THREE.Color>(
-      Object.values(TerrainKind).filter((value): value is TerrainKind => typeof value === "number")
-        .map((kind) => [kind, new THREE.Color(TERRAIN_INFO[kind].color).convertLinearToSRGB()]),
-    );
     for (let index = 0; index < terrain.length; index += 1) {
       const kind = terrain[index] as TerrainKind;
       const height = elevation[index] / 255;
-      const base = kind === TerrainKind.Mountain
-        ? colors.get(TerrainKind.Open)!.clone().lerp(colors.get(TerrainKind.Mountain)!, THREE.MathUtils.smoothstep(height, 0.72, 0.98))
-        : colors.get(kind)!;
+      const x = index % canvas.width;
       const y = Math.floor(index / canvas.width);
-      const latitudeLight = 1 - Math.abs(y / canvas.height - 0.5) * 2;
-      const shade = kind === TerrainKind.Ocean
-        ? 0.72 + latitudeLight * 0.075
-        : 0.88 + height * 0.27 + latitudeLight * 0.04;
-      image.data[index * 4] = Math.round(Math.min(1, base.r * shade) * 255);
-      image.data[index * 4 + 1] = Math.round(Math.min(1, base.g * shade) * 255);
-      image.data[index * 4 + 2] = Math.round(Math.min(1, base.b * shade) * 255);
+      const latitude = Math.abs(y / canvas.height - 0.5) * 2;
+      const broad = rasterNoise(x, y, 155, 43) * 0.6 + rasterNoise(x, y, 430, 71) * 0.4;
+      const detail = rasterNoise(x, y, 38, 113) * 0.55 + rasterNoise(x, y, 92, 151) * 0.45;
+      let red: number;
+      let green: number;
+      let blue: number;
+      if (kind === TerrainKind.Ocean) {
+        const oceanTone = 0.82 + broad * 0.16 - latitude * 0.035;
+        red = 5 * oceanTone;
+        green = 42 * oceanTone;
+        blue = 70 * oceanTone;
+      } else if (kind === TerrainKind.Desert) {
+        const warm = 0.84 + broad * 0.2 + detail * 0.08;
+        red = 212 * warm;
+        green = 178 * warm;
+        blue = 96 * warm;
+      } else if (kind === TerrainKind.Mountain) {
+        const left = elevation[y * canvas.width + ((x - 1 + canvas.width) % canvas.width)] / 255;
+        const right = elevation[y * canvas.width + ((x + 1) % canvas.width)] / 255;
+        const up = elevation[Math.max(0, y - 1) * canvas.width + x] / 255;
+        const down = elevation[Math.min(canvas.height - 1, y + 1) * canvas.width + x] / 255;
+        const slopeLight = THREE.MathUtils.clamp(0.82 + (left - right) * 10 + (down - up) * 7, 0.55, 1.28);
+        const rock = THREE.MathUtils.smoothstep(height, 0.38, 0.9);
+        red = (82 + rock * 23 + detail * 10) * slopeLight;
+        green = (80 + rock * 16 + detail * 8) * slopeLight;
+        blue = (70 + rock * 12 + detail * 7) * slopeLight;
+      } else if (kind === TerrainKind.Snow) {
+        const iceShade = 0.88 + broad * 0.1 + detail * 0.035;
+        red = 226 * iceShade;
+        green = 238 * iceShade;
+        blue = 242 * iceShade;
+      } else {
+        // Grassland is the only ordinary-land category, but broad moisture,
+        // latitude, and relief variation create a satellite-like mix of deep
+        // green, olive, and dry highland tones without inventing extra biomes.
+        const moisture = THREE.MathUtils.clamp(broad * 0.72 + detail * 0.28 - latitude * 0.13, 0, 1);
+        const upland = THREE.MathUtils.smoothstep(height, 0.12, 0.38);
+        red = 70 + (1 - moisture) * 40 + upland * 20;
+        green = 112 + moisture * 55 - upland * 22;
+        blue = 53 + moisture * 19 + upland * 13;
+      }
+      const landLight = kind === TerrainKind.Ocean ? 1 : 0.94 + height * 0.12;
+      image.data[index * 4] = Math.round(THREE.MathUtils.clamp(red * landLight, 0, 255));
+      image.data[index * 4 + 1] = Math.round(THREE.MathUtils.clamp(green * landLight, 0, 255));
+      image.data[index * 4 + 2] = Math.round(THREE.MathUtils.clamp(blue * landLight, 0, 255));
       image.data[index * 4 + 3] = 255;
     }
     ctx.putImageData(image, 0, 0);
@@ -351,7 +405,7 @@ export class GlobeRenderer {
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.wrapS = THREE.RepeatWrapping;
     texture.minFilter = THREE.LinearFilter;
-    texture.magFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.NearestFilter;
     texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     return texture;
   }
@@ -416,6 +470,7 @@ export class GlobeRenderer {
     }
     ctx.putImageData(image, 0, 0);
     this.ownerTexture.needsUpdate = true;
+    this.ownershipTextureUploads += 1;
   }
 
   private updateBuildings(buildings: Building[]): void {
@@ -618,18 +673,28 @@ export class GlobeRenderer {
     this.camera.updateProjectionMatrix();
   }
 
-  render(timeSeconds: number): void {
+  render(timeSeconds: number, summary: GameSummary): void {
     this.controls.update();
     (this.globe.material as THREE.ShaderMaterial).uniforms.time.value = timeSeconds;
     this.clouds.rotation.y = -Math.PI / 2 + timeSeconds * 0.0016;
-    const summary = this.simulation.summary();
     this.updateSpawnMarker(summary.mode === "spawn" ? this.simulation.reservedCell : -1, timeSeconds);
-    this.updateBuildings(summary.buildings);
-    this.updateMissiles(summary.missiles);
-    this.updateShips(summary.navalExpeditions, summary.tradeShips, summary.warships);
+    if (this.lastEntityTick !== summary.tick) {
+      this.lastEntityTick = summary.tick;
+      this.updateBuildings(summary.buildings);
+      this.updateMissiles(summary.missiles);
+      this.updateShips(summary.navalExpeditions, summary.tradeShips, summary.warships);
+    }
     this.updateLabels(summary.nations);
     this.updateAttackLabels(summary.attacks, summary.nations);
     this.renderer.render(this.scene, this.camera);
+  }
+
+  performanceProfile(): { pixelRatio: number; ownershipTextureUploads: number; globeSegments: string } {
+    return {
+      pixelRatio: this.renderer.getPixelRatio(),
+      ownershipTextureUploads: this.ownershipTextureUploads,
+      globeSegments: "512x256",
+    };
   }
 
   private updateSpawnMarker(spawnCell: number, timeSeconds: number): void {

@@ -45,13 +45,29 @@ function regionalElevation(lon: number, lat: number): number {
   const andes = softBand(lat, -57, 13, 9) * bell(lon, andesCenter, 3.2);
   const rockies = softBand(lat, 25, 69, 10) * bell(lon, -114 + (lat - 45) * -0.13, 5);
   const himalaya = bell(lon, 85, 24) * bell(lat, 31.5, 5.2);
-  const centralAsia = bell(lon, 66, 31) * bell(lat, 42, 8.5) * 0.72;
-  const alps = bell(lon, 13, 13) * bell(lat, 45, 3.8) * 0.62;
-  const eastAfrica = bell(lon, 34, 5.8) * bell(lat, 0, 19) * 0.58;
-  const australia = bell(lon, 147, 7) * bell(lat, -27, 15) * 0.22;
-  const scandinavia = bell(lon, 17, 12) * bell(lat, 65, 7) * 0.5;
-  const japan = bell(lon, 138, 5) * bell(lat, 37, 8) * 0.46;
-  return Math.max(andes, rockies, himalaya, centralAsia, alps, eastAfrica, australia, scandinavia, japan);
+  const centralAsia = bell(lon, 66, 31) * bell(lat, 42, 8.5) * 0.78;
+  const alps = bell(lon, 13, 13) * bell(lat, 45, 3.8) * 0.7;
+  const caucasus = bell(lon, 44, 12) * bell(lat, 42, 3.4) * 0.76;
+  const zagros = bell(lon, 49, 14) * bell(lat, 31, 7.5) * 0.66;
+  const atlas = bell(lon, -5, 13) * bell(lat, 32, 5.2) * 0.58;
+  const eastAfrica = bell(lon, 35, 7) * bell(lat, 1, 20) * 0.64;
+  const ethiopian = bell(lon, 39, 7) * bell(lat, 10, 8) * 0.58;
+  const drakensberg = bell(lon, 29, 8) * bell(lat, -29, 8) * 0.5;
+  const alaska = bell(lon, -148, 15) * bell(lat, 62, 9) * 0.67;
+  const sierraMadre = bell(lon, -104, 8) * bell(lat, 24, 15) * 0.58;
+  const appalachians = bell(lon, -81, 5.5) * bell(lat, 38, 15) * 0.42;
+  const urals = bell(lon, 59, 8) * bell(lat, 58, 18) * 0.46;
+  const australia = bell(lon, 147, 7) * bell(lat, -27, 15) * 0.36;
+  const scandinavia = bell(lon, 17, 12) * bell(lat, 65, 7) * 0.58;
+  const japan = bell(lon, 138, 5) * bell(lat, 37, 8) * 0.58;
+  const indonesia = bell(lon, 119, 26) * bell(lat, -4, 8) * 0.48;
+  const newGuinea = bell(lon, 143, 10) * bell(lat, -5, 5.5) * 0.7;
+  const newZealand = bell(lon, 170, 7) * bell(lat, -43, 8) * 0.65;
+  return Math.max(
+    andes, rockies, himalaya, centralAsia, alps, caucasus, zagros, atlas,
+    eastAfrica, ethiopian, drakensberg, alaska, sierraMadre, appalachians,
+    urals, australia, scandinavia, japan, indonesia, newGuinea, newZealand,
+  );
 }
 
 function geographicDryness(lon: number, lat: number, noise: number): number {
@@ -70,7 +86,8 @@ function geographicDryness(lon: number, lat: number, noise: number): number {
 function classifyTerrain(lon: number, lat: number, noise: number, moisture: number, elevation: number): TerrainKind {
   const absLat = Math.abs(lat);
   if (absLat > 76 || (absLat > 67 && elevation > 0.42)) return TerrainKind.Snow;
-  if (elevation > 0.82) return TerrainKind.Mountain;
+  if (elevation > 0.94) return TerrainKind.Snow;
+  if (elevation > 0.4) return TerrainKind.Mountain;
   const dry = geographicDryness(lon, lat, 1 - moisture);
   if (dry > 0.66 && elevation < 0.58) return TerrainKind.Desert;
   const tropicalWet = Math.max(0, 1 - absLat / 25) * moisture;
@@ -137,7 +154,8 @@ export function createWorld(seed = 42): WorldData {
       const moisture = smoothNoise(x + 317, y + 97, seed + 17);
       const ridge = regionalElevation(lon, lat);
       const reliefNoise = valueNoise(x, y, 42, seed + 43) * 0.62 + valueNoise(x, y, 150, seed + 67) * 0.38;
-      const elevation = Math.max(0.035, Math.min(1, 0.055 + ridge * (0.7 + reliefNoise * 0.3)));
+      const continentalRelief = valueNoise(x, y, 78, seed + 83) * 0.62 + valueNoise(x, y, 250, seed + 101) * 0.38;
+      const elevation = Math.max(0.035, Math.min(1, 0.038 + continentalRelief * 0.095 + ridge * (0.72 + reliefNoise * 0.28)));
       visualElevation[index] = Math.round(elevation * 255);
       visualTerrain[index] = classifyTerrain(lon, lat, noise, moisture, elevation);
     }

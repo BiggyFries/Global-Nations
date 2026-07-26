@@ -1,4 +1,7 @@
 export const TICKS_PER_SECOND = 10;
+// Combat still advances at 10 Hz for responsive fronts. Expensive strategic
+// work and future server broadcasts are grouped into one-second heartbeats.
+export const NETWORK_BROADCAST_TICKS = TICKS_PER_SECOND;
 export const WORLD_WIDTH = 960;
 export const WORLD_HEIGHT = 480;
 export const EARTH_RADIUS_KM = 6371;
@@ -191,6 +194,24 @@ export interface GameEvent {
   tick: number;
   tone: "info" | "good" | "warn" | "danger";
   message: string;
+  feed?: "combat" | "alliance" | "chat";
+}
+
+export interface NetworkFrame {
+  tick: number;
+  mapRevision: number;
+  ownerDeltas: Array<[cell: number, owner: number]>;
+  nations: Array<[
+    id: number,
+    population: number,
+    money: number,
+    research: number,
+    land: number,
+    eraIndex: number,
+  ]>;
+  attacks: Array<[id: number, attacker: number, defender: number, frontCell: number, troops: number]>;
+  naval: Array<[id: number, owner: number, targetCell: number, population: number, arrivalTick: number]>;
+  missiles: Array<[id: number, kind: MissileKind, owner: number, targetCell: number, launchTick: number, impactTick: number]>;
 }
 
 export interface GameConfig {

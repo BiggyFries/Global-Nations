@@ -4,7 +4,7 @@ import { GlobeRenderer } from "./game/renderer";
 import { RoomSimulation } from "./game/simulation";
 import { GameUI } from "./game/ui";
 import { createWorld, cellToLonLat } from "./game/world";
-import { type GameConfig, TerrainKind } from "./game/types";
+import { NETWORK_BROADCAST_TICKS, TICKS_PER_SECOND, type GameConfig, type GameSummary, TerrainKind } from "./game/types";
 
 declare global {
   interface Window {
@@ -28,18 +28,28 @@ const canvasHost = app.querySelector<HTMLElement>("#canvas-host");
 if (!canvasHost) throw new Error("Missing globe canvas host");
 const globe = new GlobeRenderer(canvasHost, world, simulation);
 
-let textureTick = -1;
+let textureRevision = -1;
+let lastTextureUploadMs = -Infinity;
+let cachedSummary: GameSummary | null = null;
 let lastFrame = performance.now();
 let accumulator = 0;
 
 function refresh(force = false): void {
-  const summary = simulation.summary();
-  if (force || textureTick !== simulation.tick) {
+  const summaryChanged = force
+    || !cachedSummary
+    || cachedSummary.tick !== simulation.tick
+    || cachedSummary.selectedCell !== simulation.selectedCell
+    || cachedSummary.mode !== simulation.mode;
+  if (summaryChanged) cachedSummary = simulation.summary();
+  const summary = cachedSummary!;
+  const now = performance.now();
+  if (textureRevision !== simulation.mapRevision && (textureRevision < 0 || now - lastTextureUploadMs >= 200)) {
     globe.updateTextures(summary.nations, summary.encirclements);
-    textureTick = simulation.tick;
+    textureRevision = simulation.mapRevision;
+    lastTextureUploadMs = now;
   }
-  ui.update(summary);
-  globe.render(performance.now() / 1000);
+  if (summaryChanged) ui.update(summary);
+  globe.render(now / 1000, summary);
 }
 
 function startGame(config?: Partial<GameConfig>): void {
@@ -51,7 +61,7 @@ function startGame(config?: Partial<GameConfig>): void {
     tutorial: config?.tutorial ?? true,
     playerName: config?.playerName ?? "Aurora Republic",
     playerColor: config?.playerColor ?? "#48a8ff",
-    devMode: config?.devMode ?? true,
+    devMode: config?.devMode ?? false,
   };
   simulation.start(complete);
   globe.focusCell(simulation.reservedCell);
@@ -132,20 +142,27 @@ window.render_game_to_text = (): string => {
       technologies: summary.player.techs.length,
       eraUpgrade: summary.player.eraUpgradeTarget ? {
         target: summary.player.eraUpgradeTarget,
-        secondsRemaining: Math.max(0, ((summary.player.eraUpgradeCompleteTick ?? summary.tick) - summary.tick) / 10),
+        secondsRemaining: Math.max(0, ((summary.player.eraUpgradeCompleteTick ?? summary.tick) - summary.tick) / TICKS_PER_SECOND),
       } : null,
     } : null,
     visibleNations: summary.nations.filter((nation) => nation.alive && nation.kind !== "tribe").slice(0, 20).map((nation) => ({ id: nation.id, name: nation.name, kind: nation.kind, era: nation.era, land: nation.land })),
     selectedNation: summary.nations.find((nation) => nation.id === summary.selectedNation)?.name ?? null,
     buildings: summary.buildings.filter((building) => building.owner === summary.playerId || building.cell === summary.selectedCell).map((building) => ({ id: building.id, type: building.type, state: building.state, cell: building.cell, progress: Math.round((building.progress / Math.max(1, building.buildTicks)) * 100) })),
     attackFronts: summary.attacks.map((attack) => ({ id: attack.id, attacker: attack.attacker, defender: attack.defender, targetCell: attack.targetCell, frontCell: attack.frontCell, commitment: attack.commitment, initialPopulation: attack.initialTroops, committedPopulation: Math.round(attack.troops), capturedCells: attack.capturedCells, retreating: attack.retreating })),
-    encirclements: summary.encirclements.map((status) => ({ owner: status.owner, surrounder: status.surrounder, state: status.state, secondsToActive: Math.max(0, (status.activationTick - summary.tick) / 10), defenseMultiplier: status.defenseMultiplier, suppliedByPort: status.suppliedByPort })),
-    projectiles: summary.missiles.map((missile) => ({ id: missile.id, kind: missile.kind, owner: missile.owner, targetCell: missile.targetCell, secondsToImpact: Math.max(0, (missile.impactTick - summary.tick) / 10) })),
-    navalExpeditions: summary.navalExpeditions.map((expedition) => ({ id: expedition.id, owner: expedition.owner, sourceCell: expedition.sourceCell, targetCell: expedition.targetCell, committedPopulation: expedition.committedPopulation, retreating: expedition.retreating, secondsToContact: Math.max(0, ((expedition.retreating ? expedition.retreatArrivalTick : expedition.arrivalTick) - summary.tick) / 10) })),
-    tradeShips: summary.tradeShips.map((ship) => ({ id: ship.id, owner: ship.owner, partner: ship.partner, cargo: ship.cargo, secondsToPort: Math.max(0, (ship.arrivalTick - summary.tick) / 10) })),
+    encirclements: summary.encirclements.map((status) => ({ owner: status.owner, surrounder: status.surrounder, state: status.state, secondsToActive: Math.max(0, (status.activationTick - summary.tick) / TICKS_PER_SECOND), defenseMultiplier: status.defenseMultiplier, suppliedByPort: status.suppliedByPort })),
+    projectiles: summary.missiles.map((missile) => ({ id: missile.id, kind: missile.kind, owner: missile.owner, targetCell: missile.targetCell, secondsToImpact: Math.max(0, (missile.impactTick - summary.tick) / TICKS_PER_SECOND) })),
+    navalExpeditions: summary.navalExpeditions.map((expedition) => ({ id: expedition.id, owner: expedition.owner, sourceCell: expedition.sourceCell, targetCell: expedition.targetCell, committedPopulation: expedition.committedPopulation, retreating: expedition.retreating, secondsToContact: Math.max(0, ((expedition.retreating ? expedition.retreatArrivalTick : expedition.arrivalTick) - summary.tick) / TICKS_PER_SECOND) })),
+    tradeShips: summary.tradeShips.map((ship) => ({ id: ship.id, owner: ship.owner, partner: ship.partner, cargo: ship.cargo, secondsToPort: Math.max(0, (ship.arrivalTick - summary.tick) / TICKS_PER_SECOND) })),
     warships: summary.warships.map((ship) => ({ id: ship.id, owner: ship.owner, health: Math.round(ship.health), state: ship.state, targetType: ship.targetType, targetId: ship.targetId })),
     ownershipShadersVisible: globe.isOwnershipVisible(),
     falloutCellCount: summary.falloutCells.length,
+    performance: {
+      simulationHz: TICKS_PER_SECOND,
+      networkHeartbeatHz: TICKS_PER_SECOND / NETWORK_BROADCAST_TICKS,
+      mapRevision: simulation.mapRevision,
+      networkFrameDue: simulation.networkFrameDue(),
+      ...globe.performanceProfile(),
+    },
     recentEvents: summary.events.slice(-6).map((event) => event.message),
     winner: summary.winner,
   });

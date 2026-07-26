@@ -17,6 +17,7 @@ page.on("console", (message) => {
 page.on("pageerror", (error) => errors.push(error.message));
 
 await page.goto("http://127.0.0.1:5173", { waitUntil: "networkidle" });
+await page.evaluate(() => { document.querySelector("#dev-mode").checked = true; });
 await page.click("#start-game");
 await page.click('[data-action="confirm-spawn"]');
 await page.waitForTimeout(200);
