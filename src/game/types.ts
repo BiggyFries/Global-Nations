@@ -272,11 +272,14 @@ export interface GameSummary {
 }
 
 export interface SaveGame {
-  version: 2;
+  version: 2 | 3;
   config: GameConfig;
   tick: number;
-  owner: number[];
-  falloutUntil: number[];
+  worldCellCount?: number;
+  owner?: number[];
+  ownerRle?: number[];
+  falloutUntil?: number[];
+  fallout?: Array<[cell: number, remainingTicks: number]>;
   nations: Nation[];
   buildings: Building[];
   attacks: AttackFront[];

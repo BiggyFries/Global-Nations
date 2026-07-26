@@ -36,12 +36,44 @@ import {
   type Warship,
   type WorldData,
 } from "./types";
-import { haversineKm, neighbors } from "./world";
+import { cellToLonLat, haversineKm, neighbors } from "./world";
 
 const SAVE_KEY = "global-nations-save-v2";
 const FULL_NATION_KINDS = new Set(["human", "ai"]);
 const WARSHIP_COST = 1200;
 const MAX_WARSHIPS_PER_NATION = 8;
+
+function encodeOwnerRuns(values: Int16Array): number[] {
+  if (values.length === 0) return [];
+  const runs: number[] = [];
+  let value = values[0];
+  let count = 1;
+  for (let index = 1; index < values.length; index += 1) {
+    if (values[index] === value) {
+      count += 1;
+      continue;
+    }
+    runs.push(value, count);
+    value = values[index];
+    count = 1;
+  }
+  runs.push(value, count);
+  return runs;
+}
+
+function decodeOwnerRuns(runs: number[] | undefined, length: number): Int16Array | null {
+  if (!Array.isArray(runs) || runs.length % 2 !== 0) return null;
+  const decoded = new Int16Array(length);
+  let offset = 0;
+  for (let index = 0; index < runs.length; index += 2) {
+    const value = runs[index];
+    const count = runs[index + 1];
+    if (!Number.isInteger(value) || !Number.isInteger(count) || count <= 0 || offset + count > length) return null;
+    decoded.fill(value, offset, offset + count);
+    offset += count;
+  }
+  return offset === length ? decoded : null;
+}
 
 class SeededRandom {
   constructor(public state: number) {}
@@ -113,15 +145,20 @@ export class RoomSimulation {
   private encirclementDirty = true;
   private encirclementDirtySinceTick = 0;
   private autosaveTick = 600;
+  private autosavePending = false;
   private commandFailureText = "";
   private readonly attackVisitMarks: Uint32Array;
   private attackVisitToken = 0;
+  private readonly encirclementVisitMarks: Uint32Array;
+  private encirclementVisitToken = 0;
   private readonly activeFalloutCells = new Set<number>();
   private readonly pendingOwnerChanges = new Map<number, number>();
   private frontierRevision = -1;
   private frontierByOwner = new Map<number, Map<number, number[]>>();
   ownershipRevision = 0;
   mapRevision = 0;
+  lastSaveBytes = 0;
+  lastSaveDurationMs = 0;
 
   constructor(readonly world: WorldData, config?: Partial<GameConfig>) {
     this.config = {
@@ -139,6 +176,7 @@ export class RoomSimulation {
     this.falloutUntil = new Int32Array(world.width * world.height);
     this.cellDefenseMultiplier = new Float32Array(world.width * world.height);
     this.attackVisitMarks = new Uint32Array(world.width * world.height);
+    this.encirclementVisitMarks = new Uint32Array(world.width * world.height);
     this.cellDefenseMultiplier.fill(1);
   }
 
@@ -153,6 +191,8 @@ export class RoomSimulation {
     this.mapRevision = 0;
     this.frontierRevision = -1;
     this.frontierByOwner.clear();
+    this.attackVisitToken = 0;
+    this.encirclementVisitToken = 0;
     this.cellDefenseMultiplier.fill(1);
     this.nations.length = 0;
     this.buildings.length = 0;
@@ -164,6 +204,10 @@ export class RoomSimulation {
     this.encirclements.clear();
     this.events.length = 0;
     this.tick = 0;
+    this.autosaveTick = 60 * TICKS_PER_SECOND;
+    this.autosavePending = false;
+    this.lastSaveBytes = 0;
+    this.lastSaveDurationMs = 0;
     this.winner = undefined;
     this.paused = false;
     this.speed = 1;
@@ -375,16 +419,30 @@ export class RoomSimulation {
         this.updateAI();
         this.checkVictory();
       }
-      if (this.tick % (10 * TICKS_PER_SECOND) === 0) this.compactEntityHistory();
+      if (this.tick % (5 * TICKS_PER_SECOND) === 0) this.compactEntityHistory();
       if (this.tick >= this.autosaveTick) {
-        this.autosaveTick = this.tick + 600;
-        this.save();
+        this.autosaveTick = this.tick + 60 * TICKS_PER_SECOND;
+        this.scheduleAutosave();
       }
     }
   }
 
+  private scheduleAutosave(): void {
+    if (this.autosavePending || typeof localStorage === "undefined") return;
+    this.autosavePending = true;
+    const perform = (): void => {
+      this.autosavePending = false;
+      if (this.mode === "playing") this.save();
+    };
+    const idleCallback = (globalThis as typeof globalThis & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+    }).requestIdleCallback;
+    if (idleCallback) idleCallback(perform, { timeout: 2_000 });
+    else setTimeout(perform, 0);
+  }
+
   private compactEntityHistory(): void {
-    const retentionTicks = 60 * TICKS_PER_SECOND;
+    const retentionTicks = 30 * TICKS_PER_SECOND;
     const removeWhere = <T>(items: T[], remove: (item: T) => boolean): void => {
       let write = 0;
       for (let read = 0; read < items.length; read += 1) {
@@ -1212,6 +1270,27 @@ export class RoomSimulation {
     this.addEvent("danger", "A MIRV bus separated into five independent warheads.");
   }
 
+  private landCellsWithinKm(centerCell: number, radiusKm: number): number[] {
+    const { lat } = cellToLonLat(centerCell, this.world);
+    const centerX = centerCell % this.world.width;
+    const centerY = Math.floor(centerCell / this.world.width);
+    const latDegrees = radiusKm / 111;
+    const yRadius = Math.ceil(latDegrees / (180 / this.world.height)) + 1;
+    const cells: number[] = [];
+    for (let y = Math.max(0, centerY - yRadius); y <= Math.min(this.world.height - 1, centerY + yRadius); y += 1) {
+      const rowLat = 90 - ((y + 0.5) / this.world.height) * 180;
+      const longitudeScale = Math.max(0.08, Math.cos(((lat + rowLat) * 0.5 * Math.PI) / 180));
+      const lonDegrees = Math.min(180, radiusKm / (111 * longitudeScale));
+      const xRadius = Math.min(Math.floor((this.world.width - 1) / 2), Math.ceil(lonDegrees / (360 / this.world.width)) + 1);
+      for (let dx = -xRadius; dx <= xRadius; dx += 1) {
+        const x = (centerX + dx + this.world.width) % this.world.width;
+        const cell = y * this.world.width + x;
+        if (this.world.terrain[cell] !== TerrainKind.Ocean && haversineKm(cell, centerCell, this.world) <= radiusKm) cells.push(cell);
+      }
+    }
+    return cells;
+  }
+
   private resolveImpact(missile: Missile): void {
     const parameters = {
       atomic: { blast: 150, fallout: 225, kill: 0.6, seconds: 90 },
@@ -1221,9 +1300,8 @@ export class RoomSimulation {
       interceptor: { blast: 0, fallout: 0, kill: 0, seconds: 0 },
     }[missile.kind];
     const affectedByNation = new Map<number, number>();
-    for (const cell of this.world.landCells) {
+    for (const cell of this.landCellsWithinKm(missile.targetCell, parameters.fallout)) {
       const distance = haversineKm(cell, missile.targetCell, this.world);
-      if (distance > parameters.fallout) continue;
       const owner = this.owner[cell];
       if (owner > 0) affectedByNation.set(owner, (affectedByNation.get(owner) ?? 0) + 1);
       this.setOwner(cell, 0);
@@ -1409,8 +1487,39 @@ export class RoomSimulation {
   }
 
   private findBuildingCell(ownerId: number, type: BuildingType): number {
-    const candidates = this.world.landCells.filter((cell) => this.owner[cell] === ownerId && !this.buildings.some((building) => building.cell === cell && building.integrity > 0));
-    if (BUILDINGS[type].coastal) return candidates.find((cell) => neighbors(cell, this.world).some((next) => this.world.terrain[next] === TerrainKind.Ocean)) ?? -1;
+    const nation = this.nation(ownerId);
+    const firstOwned = nation && this.owner[nation.capital] === ownerId
+      ? nation.capital
+      : this.world.landCells.find((cell) => this.owner[cell] === ownerId) ?? -1;
+    if (firstOwned < 0) return -1;
+    const occupied = new Set(
+      this.buildings
+        .filter((building) => building.integrity > 0)
+        .map((building) => building.cell),
+    );
+    this.attackVisitToken = (this.attackVisitToken + 1) >>> 0;
+    if (this.attackVisitToken === 0) {
+      this.attackVisitMarks.fill(0);
+      this.attackVisitToken = 1;
+    }
+    const queue = [firstOwned];
+    const candidates: number[] = [];
+    this.attackVisitMarks[firstOwned] = this.attackVisitToken;
+    for (let head = 0; head < queue.length && head < 16384; head += 1) {
+      const cell = queue[head];
+      if (!occupied.has(cell)) {
+        const coastal = neighbors(cell, this.world).some((next) => this.world.terrain[next] === TerrainKind.Ocean);
+        if (BUILDINGS[type].coastal ? coastal : true) {
+          candidates.push(cell);
+          if (candidates.length >= 48) break;
+        }
+      }
+      for (const next of neighbors(cell, this.world)) {
+        if (this.attackVisitMarks[next] === this.attackVisitToken || this.owner[next] !== ownerId) continue;
+        this.attackVisitMarks[next] = this.attackVisitToken;
+        queue.push(next);
+      }
+    }
     return candidates.length ? this.random.pick(candidates) : -1;
   }
 
@@ -1422,7 +1531,11 @@ export class RoomSimulation {
       .sort()
       .join("|");
     this.cellDefenseMultiplier.fill(1);
-    const visited = new Uint8Array(this.owner.length);
+    this.encirclementVisitToken = (this.encirclementVisitToken + 1) >>> 0;
+    if (this.encirclementVisitToken === 0) {
+      this.encirclementVisitMarks.fill(0);
+      this.encirclementVisitToken = 1;
+    }
     const nextStatuses = new Map<string, EncirclementStatus>();
     const operationalPorts = new Set(
       this.buildings
@@ -1431,10 +1544,10 @@ export class RoomSimulation {
     );
     for (const start of this.world.landCells) {
       const victimId = this.owner[start];
-      if (victimId <= 0 || visited[start] || this.falloutUntil[start] > this.tick) continue;
+      if (victimId <= 0 || this.encirclementVisitMarks[start] === this.encirclementVisitToken || this.falloutUntil[start] > this.tick) continue;
       const component: number[] = [];
       const queue = [start];
-      visited[start] = 1;
+      this.encirclementVisitMarks[start] = this.encirclementVisitToken;
       const boundaryOwners = new Set<number>();
       let hasCompletedPort = false;
       while (queue.length) {
@@ -1448,8 +1561,8 @@ export class RoomSimulation {
             continue;
           }
           if (this.owner[next] === victimId) {
-            if (!visited[next]) {
-              visited[next] = 1;
+            if (this.encirclementVisitMarks[next] !== this.encirclementVisitToken) {
+              this.encirclementVisitMarks[next] = this.encirclementVisitToken;
               queue.push(next);
             }
           } else boundaryOwners.add(this.owner[next]);
@@ -1619,17 +1732,27 @@ export class RoomSimulation {
 
   save(): void {
     if (this.mode !== "playing" || typeof localStorage === "undefined" || typeof localStorage.setItem !== "function") return;
+    const started = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const fallout: Array<[number, number]> = [];
+    for (const cell of this.activeFalloutCells) {
+      const remainingTicks = this.falloutUntil[cell] - this.tick;
+      if (remainingTicks > 0) fallout.push([cell, remainingTicks]);
+    }
     const save: SaveGame = {
-      version: 2, config: this.config, tick: this.tick, owner: Array.from(this.owner), falloutUntil: Array.from(this.falloutUntil),
-      nations: structuredClone(this.nations), buildings: structuredClone(this.buildings), attacks: structuredClone(this.attacks),
-      navalExpeditions: structuredClone(this.navalExpeditions),
-      tradeShips: structuredClone(this.tradeShips), warships: structuredClone(this.warships),
-      missiles: structuredClone(this.missiles), mode: this.mode, winner: this.winner,
+      version: 3, config: this.config, tick: this.tick, worldCellCount: this.owner.length,
+      ownerRle: encodeOwnerRuns(this.owner), fallout,
+      nations: this.nations, buildings: this.buildings, attacks: this.attacks,
+      navalExpeditions: this.navalExpeditions,
+      tradeShips: this.tradeShips, warships: this.warships,
+      missiles: this.missiles, mode: this.mode, winner: this.winner,
       randomState: this.random.state, nextAttackId: this.nextAttackId, nextNavalId: this.nextNavalId, nextBuildingId: this.nextBuildingId,
       nextTradeShipId: this.nextTradeShipId, nextWarshipId: this.nextWarshipId,
       nextMissileId: this.nextMissileId, nextEventId: this.nextEventId,
     };
-    localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+    const raw = JSON.stringify(save);
+    localStorage.setItem(SAVE_KEY, raw);
+    this.lastSaveBytes = new Blob([raw]).size;
+    this.lastSaveDurationMs = (typeof performance !== "undefined" ? performance.now() : Date.now()) - started;
   }
 
   hasSave(): boolean {
@@ -1638,7 +1761,9 @@ export class RoomSimulation {
     if (!raw) return false;
     try {
       const save = JSON.parse(raw) as SaveGame;
-      return save.version === 2 && save.owner.length === this.owner.length;
+      if (save.version === 2) return save.owner?.length === this.owner.length;
+      if (save.version !== 3 || save.worldCellCount !== this.owner.length) return false;
+      return decodeOwnerRuns(save.ownerRle, this.owner.length) !== null;
     } catch {
       return false;
     }
@@ -1650,12 +1775,26 @@ export class RoomSimulation {
     if (!raw) return false;
     try {
       const save = JSON.parse(raw) as SaveGame;
-      if (save.version !== 2 || save.owner.length !== this.owner.length) return false;
+      let decodedOwner: Int16Array | null = null;
+      if (save.version === 2 && save.owner?.length === this.owner.length) decodedOwner = Int16Array.from(save.owner);
+      else if (save.version === 3 && save.worldCellCount === this.owner.length) {
+        decodedOwner = decodeOwnerRuns(save.ownerRle, this.owner.length);
+      }
+      if (!decodedOwner) return false;
       this.config = save.config;
       this.tick = save.tick;
-      this.owner.set(save.owner);
+      this.owner.set(decodedOwner);
       for (let cell = 0; cell < this.owner.length; cell += 1) if (this.world.terrain[cell] === TerrainKind.Ocean) this.owner[cell] = 0;
-      this.falloutUntil.set(save.falloutUntil);
+      this.falloutUntil.fill(0);
+      if (save.version === 2 && save.falloutUntil?.length === this.falloutUntil.length) {
+        this.falloutUntil.set(save.falloutUntil);
+      } else {
+        for (const [cell, remainingTicks] of save.fallout ?? []) {
+          if (cell >= 0 && cell < this.falloutUntil.length && remainingTicks > 0) {
+            this.falloutUntil[cell] = this.tick + remainingTicks;
+          }
+        }
+      }
       this.activeFalloutCells.clear();
       for (const cell of this.world.landCells) if (this.falloutUntil[cell] > this.tick) this.activeFalloutCells.add(cell);
       this.pendingOwnerChanges.clear();
@@ -1696,6 +1835,7 @@ export class RoomSimulation {
       this.nextMissileId = save.nextMissileId ?? (Math.max(0, ...this.missiles.map((item) => item.id)) + 1);
       this.nextEventId = save.nextEventId ?? (Math.max(0, ...this.events.map((item) => item.id)) + 1);
       this.autosaveTick = this.tick + 60 * TICKS_PER_SECOND;
+      this.autosavePending = false;
       this.recalculateAllNations();
       this.markEncirclementDirty();
       this.recalculateEncirclements();

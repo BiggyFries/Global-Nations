@@ -113,3 +113,26 @@ Original prompt: PLEASE IMPLEMENT THIS PLAN: Global Nations — a deterministic 
 - Old resolved attacks, fleets, trade ships, and missiles are pruned after 60 seconds to prevent long matches from accumulating RAM.
 - Verification: 28 deterministic tests pass, including coordinated population splitting, Port level benefits, lifetime Research, and Era cadence. The complete UI/strategic browser suites pass building upgrades, Port Warships, ranking sort/focus, keyboard attack, all-front commands, missiles, SAM interception, fallout, and save/load with zero console errors.
 - The prescribed Playwright gameplay loop and its screenshot/text output were inspected. The final Full Earth run with 100 nations plus 200 tribes averaged 9.38 ms per tick, used 9,723,904 bytes of world typed arrays, and exposed only three renderer textures with the same deterministic hash.
+
+## 2026-07-26 — Consumer-laptop responsiveness investigation
+
+- Reproduced the reported Chrome slowdown with a new 1440×900, device-pixel-ratio-2 Full Earth stress profile.
+- Baseline startup took 1.29 seconds and Full Earth initialization took 367 ms on the development machine.
+- The initial three-second frame sample averaged 17.25 ms, but already contained two frames above 50 ms.
+- The primary defect is retained renderer state: building, ship, and missile groups repeatedly clear and recreate unique geometries/materials without disposing or reusing them. After two accelerated minutes, renderer geometries grew from 673 to 3,236, draw calls reached 432, and measured JavaScript heap grew from 62.4 MB to 82.7 MB.
+- The same run maintained 100 live nation-label DOM elements and accumulated 475 attack-history objects. The next implementation pass will replace repeated objects with fixed instanced batches, cap/throttle labels, reuse route buffers, simplify the globe shader, compress autosaves, and reduce AI world scans.
+
+## 2026-07-26 — Consumer-laptop optimization completed
+
+- Replaced per-update building, ship, missile, and route object creation with fixed instanced GPU batches and reusable line buffers. The Full Earth two-minute stress run now holds renderer geometry flat at 18 objects and eight draw calls instead of growing to 3,236 geometries and 432 draw calls.
+- Added automatic hardware-aware rendering. Consumer-laptop mode disables antialiasing, uses a 1× pixel ratio, a 224×112 displaced globe, a 24 FPS target, cheaper cloud/stars/atmosphere resources, and non-blurred panels. More capable systems retain a 288×144 globe, up to 1.25× pixels, and 30 FPS.
+- Reduced visual terrain from 2048×1024 to 1536×768 while preserving the higher-resolution 960×480 territory layer, packed relief, real coastlines, satellite-inspired biome material, and readable mountain displacement.
+- Simplified the water/terrain fragment shader by removing redundant per-pixel elevation probes and reducing animated wave evaluation. Ownership borders now use two neighbor samples instead of four.
+- Visibility-filtered nation labels to the near hemisphere, capped them at 16–24, updated them at 10 Hz, and prioritized the player and selected nation.
+- Replaced repeated full-world AI building searches with bounded owned-territory traversal, reused connectivity visit arrays, and changed nuclear impacts from full-world scans to a geographic bounding window.
+- Autosaves now wait for browser idle time and store run-length-compressed ownership plus only active fallout. Old version-2 saves remain loadable. A Full Earth save measured 354,825 bytes and 2.9 ms rather than allocating multiple full-world JavaScript arrays on a live simulation tick.
+- Reduced inactive attack/fleet/projectile retention from 60 to 30 seconds and compact it twice as often, lowering the two-minute attack history from 471 entries to 217.
+- Added `npm run test:performance`, including long-session renderer-growth, draw-call, label, save-size, save-pause, simulation-budget, memory, and console-error measurements.
+- Final Full Earth results: setup 57.4 ms; 180-frame sample averaged 16.67 ms with no frame above 50 ms; two accelerated minutes used 34.4 MB before and 36.2 MB after forced garbage collection; simulation averaged about 2.72 ms per tick including browser pauses. The independent scale run averaged 2.87 ms/tick with 100 nations plus 200 tribes.
+- Verification: 28 deterministic tests, production build, complete construction/nuclear/SAM/save-load suite, complete interaction suite, performance suite, and scale suite pass. Screenshots and `render_game_to_text()` were inspected; the renderer reports laptop mode, eight draw calls, 18–19 geometries, and no browser console errors.
+- Remaining production follow-up: moving the shared deterministic simulation into a Worker remains useful for isolating rare operating-system/browser scheduling stalls, especially once real multiplayer transport is added, but it is no longer required to prevent the reproduced renderer leak.

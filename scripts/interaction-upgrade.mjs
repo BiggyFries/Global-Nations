@@ -81,12 +81,12 @@ const visualProfile = await page.evaluate(() => {
     packedElevation: globe.performanceProfile().packedElevation,
   };
 });
-if (visualProfile.simulationResolution !== "960x480" || visualProfile.visualResolution !== "2048x1024") throw new Error(`World resolution regression: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.simulationResolution !== "960x480" || visualProfile.visualResolution !== "1536x768") throw new Error(`World resolution regression: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.forestCells !== 0 || visualProfile.visualForestCells !== 0) throw new Error(`Forest biome is still active: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.tundraCells !== 0 || visualProfile.visualTundraCells !== 0) throw new Error(`Tundra biome is still active: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.mountainCells < 1000 || visualProfile.visualMountainCells < 10000) throw new Error(`Mountain coverage is too sparse: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.activeKinds.some((kind) => ![0, 1, 2, 5, 6].includes(kind))) throw new Error(`Unexpected active biome category: ${JSON.stringify(visualProfile)}`);
-if (visualProfile.minZoom > 3.4 || visualProfile.maxZoom < 15.5 || visualProfile.pixelRatio < 1 || visualProfile.pixelRatio > 1.5 || visualProfile.globeSegments !== "320x160" || !visualProfile.packedElevation) throw new Error(`Zoom or performance profile regression: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.minZoom > 3.4 || visualProfile.maxZoom < 15.5 || visualProfile.pixelRatio < 0.75 || visualProfile.pixelRatio > 1.25 || !["224x112", "288x144"].includes(visualProfile.globeSegments) || !visualProfile.packedElevation) throw new Error(`Zoom or performance profile regression: ${JSON.stringify(visualProfile)}`);
 
 const attackTarget = await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;

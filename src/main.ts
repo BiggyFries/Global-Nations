@@ -34,18 +34,20 @@ let cachedSummary: GameSummary | null = null;
 let lastFrame = performance.now();
 let lastRenderMs = -Infinity;
 let accumulator = 0;
-const RENDER_INTERVAL_MS = 1000 / 30;
+const RENDER_INTERVAL_MS = 1000 / globe.targetFramesPerSecond();
+const OWNERSHIP_UPLOAD_INTERVAL_MS = globe.performanceProfile().performanceMode ? 320 : 220;
+const STATE_REFRESH_TICKS = 2;
 
 function refresh(force = false): void {
   const summaryChanged = force
     || !cachedSummary
-    || cachedSummary.tick !== simulation.tick
+    || simulation.tick - cachedSummary.tick >= STATE_REFRESH_TICKS
     || cachedSummary.selectedCell !== simulation.selectedCell
     || cachedSummary.mode !== simulation.mode;
   if (summaryChanged) cachedSummary = simulation.summary();
   const summary = cachedSummary!;
   const now = performance.now();
-  if (textureRevision !== simulation.mapRevision && (textureRevision < 0 || now - lastTextureUploadMs >= 200)) {
+  if (textureRevision !== simulation.mapRevision && (textureRevision < 0 || now - lastTextureUploadMs >= OWNERSHIP_UPLOAD_INTERVAL_MS)) {
     globe.updateTextures(summary.nations, summary.encirclements);
     textureRevision = simulation.mapRevision;
     lastTextureUploadMs = now;
@@ -177,10 +179,12 @@ window.render_game_to_text = (): string => {
     falloutCellCount: summary.falloutCells.length,
     performance: {
       simulationHz: TICKS_PER_SECOND,
-      renderFpsTarget: Math.round(1000 / RENDER_INTERVAL_MS),
+      renderFpsTarget: globe.targetFramesPerSecond(),
       networkHeartbeatHz: TICKS_PER_SECOND / NETWORK_BROADCAST_TICKS,
       mapRevision: simulation.mapRevision,
       networkFrameDue: simulation.networkFrameDue(),
+      autosaveBytes: simulation.lastSaveBytes,
+      autosaveDurationMs: Math.round(simulation.lastSaveDurationMs * 10) / 10,
       ...globe.performanceProfile(),
     },
     recentEvents: summary.events.slice(-6).map((event) => event.message),
