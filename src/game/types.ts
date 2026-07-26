@@ -26,7 +26,7 @@ export type Personality =
   | "diplomat"
   | "militarist";
 export type Era = "Ancient" | "Medieval" | "Industrial" | "Modern" | "Space";
-export type BuildingState = "constructing" | "completed" | "damaged" | "repairing";
+export type BuildingState = "constructing" | "completed" | "damaged" | "repairing" | "upgrading";
 export type BuildingType =
   | "capital"
   | "city"
@@ -67,6 +67,7 @@ export interface Nation {
   maxPopulation: number;
   money: number;
   research: number;
+  totalResearch: number;
   era: Era;
   techs: string[];
   generalXp: number;
@@ -206,6 +207,7 @@ export interface NetworkFrame {
     population: number,
     money: number,
     research: number,
+    totalResearch: number,
     land: number,
     eraIndex: number,
   ]>;
@@ -229,12 +231,14 @@ export type GameCommand =
   | { type: "reserve_spawn"; cell: number }
   | { type: "confirm_spawn" }
   | { type: "attack"; cell: number; commitment: number }
+  | { type: "attack_all"; cell: number; commitment: number }
   | { type: "naval_attack"; cell: number; commitment: number }
   | { type: "stop_attacks" }
   | { type: "retreat_attack"; attackId: number }
   | { type: "retreat_fleet"; expeditionId: number }
   | { type: "build_warship"; portId: number }
   | { type: "build"; cell: number; building: BuildingType }
+  | { type: "upgrade_building"; buildingId: number }
   | { type: "repair"; buildingId: number }
   | { type: "research"; techId: string }
   | { type: "upgrade_era" }

@@ -32,6 +32,35 @@ if (await page.locator('[data-action="dev-era"]').count()) throw new Error("Era-
 await page.click('[data-action="close-panel"]');
 if (await page.locator("#event-feed").isVisible()) throw new Error("System notifications should not appear in the lower-right communication feed.");
 
+if (await page.locator("#leaderboard").getAttribute("class").then((value) => value?.includes("expanded"))) throw new Error("Leaderboard must begin contracted.");
+await page.click('[data-action="toggle-leaderboard"]');
+const fullNationCount = await page.evaluate(() => window.__globalNations.simulation.nations.filter((nation) => nation.kind !== "tribe").length);
+if (await page.locator(".leader-row").count() !== fullNationCount) throw new Error("Expanded leaderboard does not list every full nation.");
+const rankingTargets = await page.evaluate(() => {
+  const { simulation } = window.__globalNations;
+  const treasuryLeader = simulation.nations.find((nation) => nation.kind === "ai");
+  const researchLeader = simulation.nations.find((nation) => nation.kind === "ai" && nation.id !== treasuryLeader?.id);
+  if (!treasuryLeader || !researchLeader) throw new Error("Missing leaderboard test nations");
+  treasuryLeader.money = 999999;
+  researchLeader.totalResearch = 888888;
+  window.advanceTime(1000);
+  return { treasury: treasuryLeader.name, treasuryId: treasuryLeader.id, research: researchLeader.name };
+});
+await page.click('[data-leader-sort="money"]');
+const treasuryFirst = await page.locator(".leader-row b").first().textContent();
+if (treasuryFirst !== rankingTargets.treasury) throw new Error(`Treasury leaderboard sort failed: ${treasuryFirst}`);
+await page.locator(`.leader-row[data-nation-id="${rankingTargets.treasuryId}"]`).click();
+const leaderboardFocus = await page.evaluate((nationId) => {
+  const { simulation, globe } = window.__globalNations;
+  return globe.screenPositionForCell(simulation.nations[nationId - 1].capital);
+}, rankingTargets.treasuryId);
+if (Math.abs(leaderboardFocus.x - 640) > 8 || Math.abs(leaderboardFocus.y - 360) > 8) throw new Error(`Leaderboard Capital focus failed: ${JSON.stringify(leaderboardFocus)}`);
+await page.click('[data-leader-sort="research"]');
+const researchFirst = await page.locator(".leader-row b").first().textContent();
+if (researchFirst !== rankingTargets.research) throw new Error(`Research leaderboard sort failed: ${researchFirst}`);
+await page.screenshot({ path: shot("leaderboard-expanded.png") });
+await page.click('[data-action="toggle-leaderboard"]');
+
 const visualProfile = await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;
   const activeKinds = [...new Set(simulation.world.visualTerrain)].sort((a, b) => a - b);
@@ -49,14 +78,15 @@ const visualProfile = await page.evaluate(() => {
     maxZoom: globe.controls.maxDistance,
     pixelRatio: globe.renderer.getPixelRatio(),
     globeSegments: globe.performanceProfile().globeSegments,
+    packedElevation: globe.performanceProfile().packedElevation,
   };
 });
-if (visualProfile.simulationResolution !== "960x480" || visualProfile.visualResolution !== "2880x1440") throw new Error(`World resolution regression: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.simulationResolution !== "960x480" || visualProfile.visualResolution !== "2048x1024") throw new Error(`World resolution regression: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.forestCells !== 0 || visualProfile.visualForestCells !== 0) throw new Error(`Forest biome is still active: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.tundraCells !== 0 || visualProfile.visualTundraCells !== 0) throw new Error(`Tundra biome is still active: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.mountainCells < 1000 || visualProfile.visualMountainCells < 10000) throw new Error(`Mountain coverage is too sparse: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.activeKinds.some((kind) => ![0, 1, 2, 5, 6].includes(kind))) throw new Error(`Unexpected active biome category: ${JSON.stringify(visualProfile)}`);
-if (visualProfile.minZoom > 3.4 || visualProfile.maxZoom < 15.5 || visualProfile.pixelRatio < 1.5) throw new Error(`Zoom or pixel density regression: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.minZoom > 3.4 || visualProfile.maxZoom < 15.5 || visualProfile.pixelRatio < 1 || visualProfile.pixelRatio > 1.5 || visualProfile.globeSegments !== "320x160" || !visualProfile.packedElevation) throw new Error(`Zoom or performance profile regression: ${JSON.stringify(visualProfile)}`);
 
 const attackTarget = await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;
@@ -86,6 +116,7 @@ const attackTarget = await page.evaluate(() => {
       const dx = cx === ox ? 0 : ((cx - ox + world.width) % world.width) === 1 ? 1 : -1;
       const dy = cy - oy;
       let target = cell;
+      const routeCells = [cell];
       let valid = true;
       for (let depth = 0; depth < 7; depth += 1) {
         const tx = (target % world.width + dx + world.width) % world.width;
@@ -94,11 +125,20 @@ const attackTarget = await page.evaluate(() => {
         const next = ty * world.width + tx;
         if (world.terrain[next] === 0 || simulation.owner[next] !== simulation.owner[cell]) { valid = false; break; }
         target = next;
+        routeCells.push(next);
       }
       if (!valid) continue;
       const deepPoint = globe.screenPositionForCell(target);
       if (deepPoint.visible && deepPoint.x > 100 && deepPoint.x < 960 && deepPoint.y > 100 && deepPoint.y < 610) {
-        return { cell: target, point: deepPoint, deep: true };
+        if (simulation.owner[cell] === 0) {
+          const foreign = simulation.nations.find((nation) => nation.kind === "ai");
+          if (!foreign) throw new Error("No foreign nation for attack command test");
+          for (const routeCell of routeCells) simulation.owner[routeCell] = foreign.id;
+          foreign.land += routeCells.length;
+          simulation.ownershipRevision += 1;
+          simulation.frontierRevision = -1;
+        }
+        return { cell: target, point: deepPoint, deep: true, owner: simulation.owner[target] };
       }
     }
   }
@@ -109,9 +149,18 @@ if (!attackTarget.deep) throw new Error(`Could not exercise a deep connected-reg
 await page.mouse.click(attackTarget.point.x, attackTarget.point.y);
 const selectedOnly = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (selectedOnly.player.activeFronts !== 0) throw new Error("Left-click issued an attack instead of only selecting.");
+if (!(await page.locator("#shortcut-bar").isVisible())) throw new Error("Bottom keyboard shortcut legend is missing.");
+await page.keyboard.press("1");
+const shortcutArmed = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (shortcutArmed.activeShortcut !== "1-attack") throw new Error(`Attack shortcut did not arm: ${JSON.stringify(shortcutArmed.activeShortcut)}`);
+await page.mouse.click(attackTarget.point.x, attackTarget.point.y);
+const shortcutAttack = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (shortcutAttack.player.activeFronts !== 1 || shortcutAttack.activeShortcut !== null) throw new Error(`1 + left-click attack failed: ${JSON.stringify(shortcutAttack)}`);
+await page.evaluate(() => window.__globalNations.simulation.command({ type: "stop_attacks" }));
 await page.mouse.click(attackTarget.point.x, attackTarget.point.y, { button: "right" });
 await page.waitForTimeout(150);
 if (!(await page.locator("#radial-menu").isVisible())) throw new Error("Right-click radial menu did not open.");
+if (!(await page.locator('[data-radial-action="attack-all"]').isVisible())) throw new Error("All-front attack command is missing for another nation.");
 await page.screenshot({ path: shot("radial-menu.png") });
 await page.click('[data-radial-action="attack"]');
 const attackState = await page.evaluate(() => JSON.parse(window.render_game_to_text()));

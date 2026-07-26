@@ -43,6 +43,8 @@ const uiConstruction = await page.evaluate(() => JSON.parse(window.render_game_t
 if (!uiConstruction.buildings.some((building) => building.type === "city" && building.cell === constructionSite.cell)) throw new Error("Construction UI did not place the City");
 
 await page.click('[data-panel="tech"]');
+await page.evaluate(() => window.__globalNations.simulation.command({ type: "dev_resources" }));
+await page.waitForTimeout(100);
 const firstTech = await page.locator("[data-tech]").first().getAttribute("data-tech");
 await page.locator("[data-tech]").first().click();
 const uiResearch = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
@@ -59,6 +61,27 @@ if (!construction.buildings.some((building) => building.type === "city" && build
 await page.evaluate(() => window.advanceTime(26000));
 const completed = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (!completed.buildings.some((building) => building.type === "city" && building.state === "completed")) throw new Error("City did not complete");
+
+if (await page.locator("#panel").isVisible()) await page.click('[data-action="close-panel"]');
+const completedCityPoint = await page.evaluate((cell) => {
+  const { simulation, globe } = window.__globalNations;
+  simulation.setSelectedCell(cell);
+  globe.focusCell(cell, 5.8);
+  return globe.screenPositionForCell(cell);
+}, constructionSite.cell);
+await page.mouse.click(completedCityPoint.x, completedCityPoint.y);
+if (!(await page.locator('[data-action="upgrade-building"]').isVisible())) throw new Error("Clicking a completed building did not expose its Upgrade action.");
+await page.click('[data-action="upgrade-building"]');
+const upgradingCity = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+const cityUpgrade = upgradingCity.buildings.find((building) => building.type === "city" && building.cell === constructionSite.cell);
+if (!cityUpgrade || cityUpgrade.state !== "upgrading" || cityUpgrade.level !== 1) throw new Error(`City upgrade did not start: ${JSON.stringify(cityUpgrade)}`);
+await page.screenshot({ path: shot("building-upgrade.png") });
+await page.evaluate((cell) => {
+  const city = window.__globalNations.simulation.buildings.find((building) => building.cell === cell && building.type === "city");
+  window.advanceTime((city.buildTicks + 1) * 100);
+}, constructionSite.cell);
+const upgradedCity = await page.evaluate((cell) => JSON.parse(window.render_game_to_text()).buildings.find((building) => building.type === "city" && building.cell === cell), constructionSite.cell);
+if (!upgradedCity || upgradedCity.state !== "completed" || upgradedCity.level !== 2) throw new Error(`City did not reach level 2: ${JSON.stringify(upgradedCity)}`);
 
 await page.evaluate(() => {
   const { simulation } = window.__globalNations;

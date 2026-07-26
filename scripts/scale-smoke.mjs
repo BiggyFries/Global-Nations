@@ -13,7 +13,7 @@ page.on("pageerror", (error) => errors.push(error.message));
 
 await page.goto("http://127.0.0.1:5173", { waitUntil: "networkidle" });
 const result = await page.evaluate(() => {
-  const { simulation, start } = window.__globalNations;
+  const { simulation, globe, start } = window.__globalNations;
   start({
     seed: 99100, aiCount: 99, tribeCount: 200, difficulty: "stress", tutorial: false,
     playerName: "Scale Republic", playerColor: "#48a8ff", devMode: false,
@@ -31,6 +31,18 @@ const result = await page.evaluate(() => {
     tribes: simulation.nations.filter((nation) => nation.kind === "tribe").length,
     alive: simulation.nations.filter((nation) => nation.alive).length,
     hash: simulation.stateHash(),
+    worldTypedArrayBytes: simulation.world.terrain.byteLength
+      + simulation.world.elevation.byteLength
+      + simulation.world.visualTerrain.byteLength
+      + simulation.world.visualElevation.byteLength
+      + simulation.owner.byteLength
+      + simulation.falloutUntil.byteLength
+      + simulation.cellDefenseMultiplier.byteLength,
+    renderer: {
+      ...globe.performanceProfile(),
+      geometries: globe.renderer.info.memory.geometries,
+      textures: globe.renderer.info.memory.textures,
+    },
   };
 });
 

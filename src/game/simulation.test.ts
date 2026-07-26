@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { ERA_ORDER, TECHS } from "./data";
 import { RoomSimulation } from "./simulation";
-import { TerrainKind, type Nation, type WorldData } from "./types";
+import { TICKS_PER_SECOND, TerrainKind, type Nation, type WorldData } from "./types";
 
 function nation(id: number, kind: Nation["kind"], name: string): Nation {
   return {
     id, name, kind, color: kind === "tribe" ? "#777168" : id === 1 ? "#48a8ff" : "#ff596d", emblem: "◆",
-    capital: -1, population: 10000, maxPopulation: 12000, money: 5000, research: 100,
+    capital: -1, population: 10000, maxPopulation: 12000, money: 5000, research: 100, totalResearch: 100,
     era: "Ancient", techs: [], generalXp: 0, generalLevel: 1, personality: "defensive", difficulty: "standard",
     land: 1, alive: true, disconnected: false, aiNextTick: 0, attackCooldown: 0, allies: [], tradePartners: [], marsProgress: 0,
   };
@@ -231,6 +232,27 @@ describe("land and naval expansion", () => {
     expect(simulation.owner[row + 3]).toBe(player.id);
   });
 
+  it("opens coordinated fronts across every well-separated shared border angle", () => {
+    const world = landWorld(20, 20);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Many Fronts");
+    const defender = nation(2, "ai", "Wide Border");
+    simulation.nations.push(player, defender);
+    for (let y = 0; y < world.height; y += 1) {
+      simulation.owner[y * world.width + 5] = player.id;
+      for (let x = 6; x <= 15; x += 1) simulation.owner[y * world.width + x] = defender.id;
+    }
+    player.land = world.height;
+    defender.land = world.height * 10;
+    simulation.mode = "playing";
+
+    expect(simulation.command({ type: "attack_all", cell: 10 * world.width + 10, commitment: 0.4 })).toBe(true);
+    expect(simulation.summary().attacks.length).toBeGreaterThan(1);
+    expect(simulation.attacks.every((front) => front.defender === defender.id)).toBe(true);
+    expect(simulation.attacks.reduce((total, front) => total + front.troops, 0)).toBe(4000);
+    expect(player.population).toBe(6000);
+  });
+
   it("does not route a land attack across a disconnected water gap", () => {
     const world = landWorld(14, 3);
     const row = world.width;
@@ -346,13 +368,55 @@ describe("technology eras and Capitals", () => {
     for (const techId of ["ancient-0", "ancient-1", "ancient-2"]) expect(simulation.command({ type: "research", techId })).toBe(true);
     const beforeUpgrade = player.research;
     expect(simulation.command({ type: "upgrade_era" })).toBe(true);
-    expect(player.research).toBe(beforeUpgrade - 180);
+    expect(player.research).toBe(beforeUpgrade - 150);
     expect(player.era).toBe("Ancient");
-    simulation.step(299);
+    simulation.step(599);
     expect(player.era).toBe("Ancient");
     simulation.step(1);
     expect(player.era).toBe("Medieval");
     expect(simulation.command({ type: "research", techId: "ancient-3" })).toBe(true);
+  });
+
+  it("tracks lifetime research separately from spendable RP", () => {
+    const simulation = new RoomSimulation(landWorld(8, 4));
+    const player = nation(1, "human", "Research Ledger");
+    simulation.nations.push(player);
+    simulation.mode = "playing";
+    const lifetimeBefore = player.totalResearch;
+    simulation.step(200);
+    expect(player.totalResearch).toBeGreaterThan(lifetimeBefore);
+    const lifetimeAfterIncome = player.totalResearch;
+    expect(simulation.command({ type: "research", techId: "ancient-0" })).toBe(true);
+    expect(player.totalResearch).toBe(lifetimeAfterIncome);
+    expect(player.research).toBeLessThan(player.totalResearch);
+  });
+
+  it("paces each Era transition to roughly five minutes with standard infrastructure", () => {
+    const simulation = new RoomSimulation(landWorld(18, 10));
+    const player = nation(1, "human", "Pacing Nation");
+    player.land = 100;
+    simulation.nations.push(player);
+    simulation.mode = "playing";
+    const durations: number[] = [];
+    for (let targetEraIndex = 1; targetEraIndex < 5; targetEraIndex += 1) {
+      const startedAt = simulation.tick;
+      if (player.era === "Industrial" && !simulation.buildings.some((building) => building.type === "university")) {
+        simulation.buildings.push({
+          id: 9000, type: "university", owner: player.id, cell: 20, state: "completed",
+          progress: 1, buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 0,
+        });
+      }
+      while (ERA_ORDER.indexOf(player.era) < targetEraIndex && simulation.tick - startedAt < 6000) {
+        const currentTechs = TECHS.filter((tech) => tech.era === player.era && !player.techs.includes(tech.id));
+        const affordable = currentTechs.find((tech) => tech.cost <= player.research);
+        const researchedInEra = TECHS.filter((tech) => tech.era === player.era && player.techs.includes(tech.id)).length;
+        if (researchedInEra < 3 && affordable) simulation.command({ type: "research", techId: affordable.id });
+        if (researchedInEra >= 3 && !player.eraUpgradeTarget) simulation.command({ type: "upgrade_era" });
+        simulation.step(10);
+      }
+      durations.push((simulation.tick - startedAt) / TICKS_PER_SECOND);
+    }
+    expect(durations.every((seconds) => seconds >= 180 && seconds <= 390), JSON.stringify(durations)).toBe(true);
   });
 });
 
@@ -420,6 +484,29 @@ describe("fallout and Port fleets", () => {
     expect(simulation.warships).toHaveLength(1);
     expect(simulation.tradeShips.some((ship) => ship.piratedBy === 1)).toBe(true);
     expect(a.money).toBeGreaterThan(moneyBefore - 1200);
+  });
+
+  it("upgrades a selected Port and improves ships commissioned from it", () => {
+    const world = landWorld(8, 4);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Harbor Works");
+    player.era = "Medieval";
+    player.money = 10000;
+    simulation.nations.push(player);
+    simulation.owner[10] = player.id;
+    simulation.buildings.push({
+      id: 1, type: "port", owner: player.id, cell: 10, state: "completed", progress: 1,
+      buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 0,
+    });
+    simulation.mode = "playing";
+    expect(simulation.command({ type: "upgrade_building", buildingId: 1 })).toBe(true);
+    const port = simulation.buildings[0];
+    expect(port.state).toBe("upgrading");
+    simulation.step(port.buildTicks);
+    expect(port.state).toBe("completed");
+    expect(port.level).toBe(2);
+    expect(simulation.command({ type: "build_warship", portId: port.id })).toBe(true);
+    expect(simulation.warships[0].maxHealth).toBe(120);
   });
 });
 

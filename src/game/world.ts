@@ -2,8 +2,11 @@ import { feature } from "topojson-client";
 import atlas from "world-atlas/land-50m.json";
 import { TerrainKind, WORLD_HEIGHT, WORLD_WIDTH, type WorldData } from "./types";
 
-const VISUAL_WIDTH = 2880;
-const VISUAL_HEIGHT = 1440;
+// A 2K Earth surface preserves the 50m coastline detail visible at normal
+// play zoom while cutting the world-generation and GPU texture footprint by
+// roughly half versus the previous 2880x1440 layer.
+const VISUAL_WIDTH = 2048;
+const VISUAL_HEIGHT = 1024;
 // Forest climate data remains available in TerrainKind/TERRAIN_INFO for a future
 // biome pass. The current prototype intentionally renders those regions as open land.
 const FORESTS_ENABLED = false;

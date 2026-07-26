@@ -1,4 +1,19 @@
-import { BUILDINGS, EMBLEMS, ERA_ORDER, NATION_COLORS, NATION_NAMES, PERSONALITIES, TECHS, TERRAIN_INFO, TRIBE_NAMES } from "./data";
+import {
+  BUILDINGS,
+  EMBLEMS,
+  ERA_ORDER,
+  ERA_UPGRADE_COST,
+  ERA_UPGRADE_SECONDS,
+  MAX_BUILDING_LEVEL,
+  NATION_COLORS,
+  NATION_NAMES,
+  PERSONALITIES,
+  TECHS,
+  TERRAIN_INFO,
+  TRIBE_NAMES,
+  buildingUpgradeCost,
+  buildingUpgradeSeconds,
+} from "./data";
 import {
   NETWORK_BROADCAST_TICKS,
   TICKS_PER_SECOND,
@@ -25,8 +40,6 @@ import { haversineKm, neighbors } from "./world";
 
 const SAVE_KEY = "global-nations-save-v2";
 const FULL_NATION_KINDS = new Set(["human", "ai"]);
-const ERA_UPGRADE_COST = [0, 180, 360, 600, 900];
-const ERA_UPGRADE_SECONDS = [0, 30, 45, 60, 90];
 const WARSHIP_COST = 1200;
 const MAX_WARSHIPS_PER_NATION = 8;
 
@@ -174,6 +187,7 @@ export class RoomSimulation {
       maxPopulation: kind === "tribe" ? 5500 : 12000,
       money: kind === "tribe" ? 400 : 3600,
       research: kind === "tribe" ? 0 : 80,
+      totalResearch: kind === "tribe" ? 0 : 80,
       era: "Ancient",
       techs: [],
       generalXp: 0,
@@ -215,6 +229,8 @@ export class RoomSimulation {
     switch (command.type) {
       case "attack":
         return this.createAttack(player.id, command.cell, command.commitment);
+      case "attack_all":
+        return this.createAllAngleAttack(player.id, command.cell, command.commitment);
       case "naval_attack":
         return this.createNavalExpedition(player.id, command.cell, command.commitment);
       case "stop_attacks":
@@ -227,6 +243,8 @@ export class RoomSimulation {
         return this.buildWarship(player.id, command.portId);
       case "build":
         return this.placeBuilding(player.id, command.cell, command.building);
+      case "upgrade_building":
+        return this.upgradeBuilding(player.id, command.buildingId);
       case "repair":
         return this.repairBuilding(player.id, command.buildingId);
       case "research":
@@ -357,11 +375,28 @@ export class RoomSimulation {
         this.updateAI();
         this.checkVictory();
       }
+      if (this.tick % (10 * TICKS_PER_SECOND) === 0) this.compactEntityHistory();
       if (this.tick >= this.autosaveTick) {
         this.autosaveTick = this.tick + 600;
         this.save();
       }
     }
+  }
+
+  private compactEntityHistory(): void {
+    const retentionTicks = 60 * TICKS_PER_SECOND;
+    const removeWhere = <T>(items: T[], remove: (item: T) => boolean): void => {
+      let write = 0;
+      for (let read = 0; read < items.length; read += 1) {
+        const item = items[read];
+        if (!remove(item)) items[write++] = item;
+      }
+      items.length = write;
+    };
+    removeWhere(this.attacks, (front) => !front.active && this.tick - front.startedTick > retentionTicks);
+    removeWhere(this.navalExpeditions, (fleet) => fleet.resolved && this.tick - Math.max(fleet.arrivalTick, fleet.retreatArrivalTick) > retentionTicks);
+    removeWhere(this.tradeShips, (ship) => !ship.active && this.tick - ship.arrivalTick > retentionTicks);
+    removeWhere(this.missiles, (missile) => missile.resolved && this.tick - missile.impactTick > retentionTicks);
   }
 
   private finalizeSpawns(): void {
@@ -428,13 +463,13 @@ export class RoomSimulation {
   private updateEconomy(): void {
     for (const nation of this.nations) {
       if (!nation.alive) continue;
-      const counts = this.buildingCounts(nation.id);
+      const levels = this.buildingLevels(nation.id);
       const hasGardens = this.hasCompletedWonder("gardens", nation.id);
       const hasArchive = this.hasCompletedWonder("archive", nation.id);
       const hasExchange = this.hasCompletedWonder("exchange", nation.id);
       // Capacity scales sublinearly with territory, so compact nations remain viable
       // while very large nations cannot turn every new cell into linear manpower.
-      nation.maxPopulation = Math.max(3000, 7200 + Math.pow(Math.max(1, nation.land), 0.68) * 600 + counts.city * 4500);
+      nation.maxPopulation = Math.max(3000, 7200 + Math.pow(Math.max(1, nation.land), 0.68) * 600 + levels.city * 4500);
       if (hasGardens) nation.maxPopulation *= 1.15;
       const populationRatio = Math.min(1, nation.population / Math.max(1, nation.maxPopulation));
       const growth = (8 + Math.pow(Math.max(1, nation.population), 0.72) * 0.08)
@@ -442,8 +477,15 @@ export class RoomSimulation {
         * (hasGardens ? 1.15 : 1);
       if (nation.population < nation.maxPopulation) nation.population = Math.min(nation.maxPopulation, nation.population + growth);
       const tradeBonus = 1 + nation.tradePartners.length * 0.06;
-      nation.money += (16 + nation.land * 0.25 + nation.population * 0.0008 + counts.market * 8) * tradeBonus * (hasExchange ? 1.2 : 1);
-      if (nation.kind !== "tribe") nation.research += (1.2 + counts.university * 2.3 + nation.population * 0.00008) * (hasArchive ? 1.2 : 1);
+      const eraIndex = ERA_ORDER.indexOf(nation.era);
+      const treasuryEraScale = [1, 1.08, 1.18, 1.3, 1.45][eraIndex];
+      nation.money += (15 + nation.land * 0.22 + nation.population * 0.00072 + levels.market * 7 + levels.port * 1.5) * tradeBonus * treasuryEraScale * (hasExchange ? 1.2 : 1);
+      if (nation.kind !== "tribe") {
+        const researchEraScale = [1, 1.45, 1.7, 2.05, 2.5][eraIndex];
+        const researchGain = (1.05 + levels.university * 2.15 + nation.population * 0.000075) * researchEraScale * (hasArchive ? 1.2 : 1);
+        nation.research += researchGain;
+        nation.totalResearch += researchGain;
+      }
       nation.generalLevel = Math.min(10, 1 + Math.floor(nation.generalXp / 120));
     }
   }
@@ -454,11 +496,19 @@ export class RoomSimulation {
     return result;
   }
 
+  private buildingLevels(owner: number): Record<BuildingType, number> {
+    const result = Object.fromEntries(Object.keys(BUILDINGS).map((key) => [key, 0])) as Record<BuildingType, number>;
+    for (const building of this.buildings) {
+      if (building.owner === owner && building.state === "completed") result[building.type] += Math.max(1, building.level);
+    }
+    return result;
+  }
+
   private hasCompletedWonder(type: BuildingType, owner?: number): boolean {
     return this.buildings.some((building) => building.type === type && building.wonder && building.state === "completed" && (owner === undefined || building.owner === owner));
   }
 
-  private createAttack(attackerId: number, targetCell: number, commitment: number, reservedTroops?: number): boolean {
+  private createAttack(attackerId: number, targetCell: number, commitment: number, reservedTroops?: number, silent = false): boolean {
     const attacker = this.nation(attackerId);
     const defenderId = this.owner[targetCell];
     if (!attacker || !attacker.alive) return this.fail("Your nation cannot issue orders right now.");
@@ -477,10 +527,46 @@ export class RoomSimulation {
       commitment: fraction, initialTroops: troops, troops, startedTick: this.tick, active: true,
       retreating: false, capturedCells: 0,
     });
-    if (attackerId === this.playerId) this.addEvent("warn", defenderId ? `Attack front opened against ${this.nation(defenderId)?.name}.` : "Expansion front opened into neutral land.");
+    if (!silent && attackerId === this.playerId) this.addEvent("warn", defenderId ? `Attack front opened against ${this.nation(defenderId)?.name}.` : "Expansion front opened into neutral land.");
     else if (defenderId === this.playerId) {
       this.addEvent("danger", `${attacker.name} attacked with ${Math.round(troops).toLocaleString()} population.`, "combat");
     }
+    return true;
+  }
+
+  private createAllAngleAttack(attackerId: number, clickedCell: number, commitment: number): boolean {
+    const attacker = this.nation(attackerId);
+    const defenderId = this.owner[clickedCell];
+    if (!attacker?.alive) return this.fail("Your nation cannot issue orders right now.");
+    if (defenderId <= 0 || defenderId === attackerId) return this.fail("All-front attacks require another nation or tribe.");
+    this.rebuildFrontierIndex();
+    const borderCells = [...(this.frontierByOwner.get(attackerId)?.get(defenderId) ?? [])];
+    if (!borderCells.length) return this.fail("Your nation does not share a land border with that target.");
+
+    borderCells.sort((a, b) => wrappedDistanceSquared(a, clickedCell, this.world) - wrappedDistanceSquared(b, clickedCell, this.world));
+    const selected: number[] = [];
+    const minimumSpacingSquared = 8 * 8;
+    for (const cell of borderCells) {
+      if (selected.every((other) => wrappedDistanceSquared(cell, other, this.world) >= minimumSpacingSquared)) selected.push(cell);
+      if (selected.length >= 12) break;
+    }
+    if (!selected.length) selected.push(borderCells[0]);
+
+    const fraction = Math.max(0.01, Math.min(0.99, commitment));
+    const totalTroops = Math.max(1, Math.floor(attacker.population * fraction));
+    if (attacker.population - totalTroops < 1) return this.fail("Leave at least one person at home.");
+    if (selected.length > totalTroops) selected.length = totalTroops;
+    attacker.population -= totalTroops;
+    const baseTroops = Math.floor(totalTroops / selected.length);
+    let remainder = totalTroops % selected.length;
+    let opened = 0;
+    for (const cell of selected) {
+      const troops = baseTroops + (remainder-- > 0 ? 1 : 0);
+      if (this.createAttack(attackerId, cell, fraction, troops, true)) opened += 1;
+      else attacker.population += troops;
+    }
+    if (!opened) return this.fail("No connected fronts could be opened.");
+    this.addEvent("warn", `${attacker.name} opened ${opened} coordinated fronts against ${this.nation(defenderId)?.name ?? "the target"}.`);
     return true;
   }
 
@@ -632,13 +718,14 @@ export class RoomSimulation {
   private updateAttacks(): void {
     for (const attack of this.attacks) {
       if (!attack.active) continue;
+      if ((this.tick + attack.id) % 2 !== 0) continue;
       const attacker = this.nation(attack.attacker);
       const defender = this.nation(attack.defender);
       if (!attacker?.alive || (attack.defender > 0 && !defender?.alive)) {
         this.finishAttack(attack);
         continue;
       }
-      const capturesThisTick = Math.max(1, Math.min(5, 1 + Math.floor(Math.sqrt(Math.max(1, attack.troops)) / 45)));
+      const capturesThisTick = Math.max(1, Math.min(2, 1 + Math.floor(Math.sqrt(Math.max(1, attack.troops)) / 150)));
       for (let capture = 0; capture < capturesThisTick && attack.troops >= 1; capture += 1) {
         const frontIsReachable = this.owner[attack.frontCell] === attack.defender
           && neighbors(attack.frontCell, this.world).some((cell) => this.owner[cell] === attacker.id);
@@ -660,15 +747,20 @@ export class RoomSimulation {
         const attackTech = 1 + ERA_ORDER.indexOf(attacker.era) * 0.14 + (attacker.generalLevel - 1) * 0.025;
         let normalDefense = 0;
         if (defender) {
-          const localFortress = this.buildings.some((building) => building.owner === defender.id && building.type === "fortress" && building.state === "completed" && haversineKm(building.cell, target, this.world) < 450);
+          const localFortress = this.buildings.find((building) => building.owner === defender.id && building.type === "fortress" && building.state === "completed" && haversineKm(building.cell, target, this.world) < 450);
           const capital = defender.capital === target;
           const defenseTech = 1 + ERA_ORDER.indexOf(defender.era) * 0.12 + (defender.generalLevel - 1) * 0.025;
           const populationDefense = defender.population / Math.max(1, defender.land);
-          normalDefense = populationDefense * defenseTech * (localFortress ? 1.55 : 1) * (capital ? 1.8 : 1) * this.cellDefenseMultiplier[target];
+          const fortressBonus = localFortress ? 1.35 + Math.max(1, localFortress.level) * 0.2 : 1;
+          normalDefense = populationDefense * defenseTech * fortressBonus * (capital ? 1.8 : 1) * this.cellDefenseMultiplier[target];
         }
+        const sustainedAttrition = attack.troops * 0.0007 * terrain.attackLoss * falloutMultiplier;
         const attackerLoss = Math.min(
           attack.troops,
-          Math.max(attack.defender === 0 ? 0.25 * falloutMultiplier : 1, normalDefense * 0.045 * terrain.attackLoss * falloutMultiplier),
+          Math.max(
+            attack.defender === 0 ? 0.45 * falloutMultiplier : 1,
+            sustainedAttrition + normalDefense * 0.07 * terrain.attackLoss * falloutMultiplier,
+          ),
         );
         const defenderLoss = defender
           ? Math.min(defender.population, Math.max(1, attack.troops * attackTech * 0.0025 / Math.max(1, terrain.attackLoss)))
@@ -699,7 +791,7 @@ export class RoomSimulation {
       if (building.cell !== cell || building.owner === newOwner) continue;
       building.owner = newOwner;
       building.integrity = 40;
-      if (building.state === "constructing") building.progress *= 0.5;
+      if (building.state === "constructing" || building.state === "upgrading") building.progress *= 0.5;
       building.state = "damaged";
     }
     if (oldOwner > 0) {
@@ -773,16 +865,36 @@ export class RoomSimulation {
     return true;
   }
 
+  private upgradeBuilding(ownerId: number, buildingId: number): boolean {
+    const building = this.buildings.find((item) => item.id === buildingId);
+    const nation = this.nation(ownerId);
+    if (!building || !nation || building.owner !== ownerId) return this.fail("Select one of your buildings.");
+    if (building.state !== "completed" || building.integrity <= 0) return this.fail("Finish or repair the building before upgrading it.");
+    if (building.type === "capital" || building.type === "mars" || building.wonder) return this.fail("That structure cannot be upgraded.");
+    if (building.level >= MAX_BUILDING_LEVEL) return this.fail(`${BUILDINGS[building.type].name} is already level ${MAX_BUILDING_LEVEL}.`);
+    const cost = buildingUpgradeCost(building.type, building.level);
+    if (nation.money < cost) return this.fail(`Need ${Math.ceil(cost - nation.money).toLocaleString()} more ¤ for this upgrade.`);
+    nation.money -= cost;
+    building.state = "upgrading";
+    building.progress = 0;
+    building.buildTicks = buildingUpgradeSeconds(building.type, building.level) * TICKS_PER_SECOND;
+    this.addEvent("info", `${nation.name} began upgrading ${BUILDINGS[building.type].name} ${building.id} to level ${building.level + 1}.`);
+    if (building.type === "port") this.markEncirclementDirty();
+    return true;
+  }
+
   private updateBuildings(): void {
     for (const building of this.buildings) {
-      if (building.state !== "constructing" && building.state !== "repairing") continue;
+      if (building.state !== "constructing" && building.state !== "repairing" && building.state !== "upgrading") continue;
+      const wasUpgrade = building.state === "upgrading";
       building.progress += 1;
       if (building.progress < building.buildTicks) continue;
       building.state = "completed";
       building.integrity = 100;
+      if (wasUpgrade) building.level = Math.min(MAX_BUILDING_LEVEL, building.level + 1);
       if (building.wonder) this.resolveWonderRace(building);
       const nation = this.nation(building.owner);
-      this.addEvent("good", `${nation?.name ?? "A nation"} completed ${BUILDINGS[building.type].name}.`);
+      this.addEvent("good", `${nation?.name ?? "A nation"} completed ${BUILDINGS[building.type].name}${wasUpgrade ? ` level ${building.level}` : ""}.`);
       if (building.type === "mars" && nation) {
         this.winner = nation.id;
         this.mode = nation.id === this.playerId ? "victory" : "defeat";
@@ -801,7 +913,8 @@ export class RoomSimulation {
     if (nation.money < WARSHIP_COST) return this.fail(`Need ${Math.ceil(WARSHIP_COST - nation.money).toLocaleString()} more ¤ for a Warship.`);
     nation.money -= WARSHIP_COST;
     this.warships.push({
-      id: this.nextWarshipId++, owner: ownerId, portId, cell: port.cell, health: 100, maxHealth: 100,
+      id: this.nextWarshipId++, owner: ownerId, portId, cell: port.cell,
+      health: 100 + (port.level - 1) * 20, maxHealth: 100 + (port.level - 1) * 20,
       state: "patrol", lastFireTick: this.tick, active: true,
     });
     this.addEvent("good", `${nation.name} commissioned a Warship at ${BUILDINGS.port.name} ${port.id}.`);
@@ -823,14 +936,15 @@ export class RoomSimulation {
         targets.sort((a, b) => a.id - b.id);
         const target = targets[(port.id + Math.floor(this.tick / (25 * TICKS_PER_SECOND))) % targets.length];
         const distance = haversineKm(port.cell, target.cell, this.world);
-        const travelTicks = Math.round(Math.max(9, Math.min(34, distance / 430)) * TICKS_PER_SECOND);
-        const cargo = Math.round(180 + distance * 0.035);
+        const portEfficiency = 1 + Math.max(0, port.level - 1) * 0.16;
+        const travelTicks = Math.round(Math.max(9, Math.min(34, distance / (430 * portEfficiency))) * TICKS_PER_SECOND);
+        const cargo = Math.round((180 + distance * 0.035) * portEfficiency);
         this.tradeShips.push({
           id: this.nextTradeShipId++, owner: owner.id, partner: target.owner, sourcePort: port.id, targetPort: target.id,
           sourceCell: port.cell, targetCell: target.cell, launchTick: this.tick, arrivalTick: this.tick + travelTicks,
           cargo, active: true,
         });
-        port.cooldownUntil = this.tick + 25 * TICKS_PER_SECOND;
+        port.cooldownUntil = this.tick + Math.round((25 / portEfficiency) * TICKS_PER_SECOND);
       }
     }
     for (const ship of this.tradeShips) {
@@ -1018,7 +1132,8 @@ export class RoomSimulation {
       intercepted: false, resolved: false,
     };
     this.missiles.push(missile);
-    silo.cooldownUntil = this.tick + ({ atomic: 45, hydrogen: 75, mirv: 120 }[kind] * TICKS_PER_SECOND);
+    const siloCooldown = { atomic: 45, hydrogen: 75, mirv: 120 }[kind] * (1 - Math.max(0, silo.level - 1) * 0.12);
+    silo.cooldownUntil = this.tick + Math.round(siloCooldown * TICKS_PER_SECOND);
     this.addEvent("danger", `${nation.name} is arming a ${kind.toUpperCase()} missile.`);
     if (ownerId !== this.playerId && targetOwner === this.playerId) {
       this.addEvent("danger", `${nation.name} launched a ${kind.toUpperCase()} missile at your territory.`, "combat");
@@ -1058,13 +1173,17 @@ export class RoomSimulation {
     const sams = this.buildings
       .filter((building) => building.type === "sam" && building.state === "completed" && building.cooldownUntil <= this.tick)
       .filter((building) => building.owner !== missile.owner && (building.owner === targetOwner || targetNation?.allies.includes(building.owner)))
-      .filter((building) => haversineKm(building.cell, missile.targetCell, this.world) <= (this.nation(building.owner)?.era === "Space" ? 1200 : 900));
+      .filter((building) => {
+        const baseRange = this.nation(building.owner)?.era === "Space" ? 1200 : 900;
+        return haversineKm(building.cell, missile.targetCell, this.world) <= baseRange * (1 + Math.max(0, building.level - 1) * 0.1);
+      });
     if (!sams.length) return;
     const sam = sams.sort((a, b) => haversineKm(a.cell, missile.targetCell, this.world) - haversineKm(b.cell, missile.targetCell, this.world))[0];
     const remaining = missile.impactTick - this.tick;
     if (remaining < 8) return;
     const advanced = this.nation(sam.owner)?.era === "Space";
-    sam.cooldownUntil = this.tick + Math.round((advanced ? 5.5 : 8) * TICKS_PER_SECOND);
+    const cooldown = (advanced ? 5.5 : 8) * (1 - Math.max(0, sam.level - 1) * 0.12);
+    sam.cooldownUntil = this.tick + Math.round(cooldown * TICKS_PER_SECOND);
     this.missiles.push({
       id: this.nextMissileId++, kind: "interceptor", owner: sam.owner, sourceBuilding: sam.id,
       sourceCell: sam.cell, targetCell: missile.targetCell, launchTick: this.tick,
@@ -1433,6 +1552,7 @@ export class RoomSimulation {
         Math.round(nation.population),
         Math.round(nation.money),
         Math.round(nation.research),
+        Math.round(nation.totalResearch),
         nation.land,
         ERA_ORDER.indexOf(nation.era),
       ]),
@@ -1466,11 +1586,12 @@ export class RoomSimulation {
     for (const nation of this.nations) {
       mix(nation.id); mix(nation.land); mix(Math.round(nation.population * 10));
       mix(Math.round(nation.money * 10)); mix(Math.round(nation.research * 10));
+      mix(Math.round(nation.totalResearch * 10));
       mix(ERA_ORDER.indexOf(nation.era)); mix(nation.alive ? 1 : 0);
     }
     for (const building of this.buildings) {
       mix(building.id); mix(building.owner); mix(building.cell); mix(building.progress);
-      mix(building.integrity); mix(building.cooldownUntil);
+      mix(building.integrity); mix(building.cooldownUntil); mix(building.level);
     }
     for (const attack of this.attacks) {
       mix(attack.id); mix(attack.attacker); mix(attack.defender); mix(attack.targetCell); mix(attack.frontCell);
@@ -1497,7 +1618,7 @@ export class RoomSimulation {
   }
 
   save(): void {
-    if (this.mode !== "playing") return;
+    if (this.mode !== "playing" || typeof localStorage === "undefined" || typeof localStorage.setItem !== "function") return;
     const save: SaveGame = {
       version: 2, config: this.config, tick: this.tick, owner: Array.from(this.owner), falloutUntil: Array.from(this.falloutUntil),
       nations: structuredClone(this.nations), buildings: structuredClone(this.buildings), attacks: structuredClone(this.attacks),
@@ -1512,6 +1633,7 @@ export class RoomSimulation {
   }
 
   hasSave(): boolean {
+    if (typeof localStorage === "undefined" || typeof localStorage.getItem !== "function") return false;
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return false;
     try {
@@ -1523,6 +1645,7 @@ export class RoomSimulation {
   }
 
   load(): boolean {
+    if (typeof localStorage === "undefined" || typeof localStorage.getItem !== "function") return false;
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return false;
     try {
@@ -1539,8 +1662,14 @@ export class RoomSimulation {
       this.ownershipRevision += 1;
       this.mapRevision += 1;
       this.frontierRevision = -1;
-      this.nations.splice(0, this.nations.length, ...save.nations);
-      this.buildings.splice(0, this.buildings.length, ...save.buildings);
+      this.nations.splice(0, this.nations.length, ...save.nations.map((nation) => ({
+        ...nation,
+        totalResearch: nation.totalResearch ?? nation.research,
+      })));
+      this.buildings.splice(0, this.buildings.length, ...save.buildings.map((building) => ({
+        ...building,
+        level: building.level ?? 1,
+      })));
       this.attacks.splice(0, this.attacks.length, ...save.attacks.map((attack) => ({
         ...attack,
         frontCell: attack.frontCell ?? attack.targetCell,

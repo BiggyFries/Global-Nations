@@ -32,7 +32,9 @@ let textureRevision = -1;
 let lastTextureUploadMs = -Infinity;
 let cachedSummary: GameSummary | null = null;
 let lastFrame = performance.now();
+let lastRenderMs = -Infinity;
 let accumulator = 0;
+const RENDER_INTERVAL_MS = 1000 / 30;
 
 function refresh(force = false): void {
   const summaryChanged = force
@@ -49,7 +51,10 @@ function refresh(force = false): void {
     lastTextureUploadMs = now;
   }
   if (summaryChanged) ui.update(summary);
-  globe.render(now / 1000, summary);
+  if (force || now - lastRenderMs >= RENDER_INTERVAL_MS) {
+    globe.render(now / 1000, summary);
+    lastRenderMs = now;
+  }
 }
 
 function startGame(config?: Partial<GameConfig>): void {
@@ -137,7 +142,8 @@ window.render_game_to_text = (): string => {
     player: summary.player ? {
       id: summary.player.id, name: summary.player.name, era: summary.player.era,
       population: Math.round(summary.player.population), maxPopulation: Math.round(summary.player.maxPopulation),
-      money: Math.round(summary.player.money), research: Math.round(summary.player.research), landCells: summary.player.land,
+      money: Math.round(summary.player.money), research: Math.round(summary.player.research),
+      totalResearch: Math.round(summary.player.totalResearch), landCells: summary.player.land,
       activeFronts: summary.attacks.filter((attack) => attack.attacker === summary.playerId).length,
       technologies: summary.player.techs.length,
       eraUpgrade: summary.player.eraUpgradeTarget ? {
@@ -146,8 +152,21 @@ window.render_game_to_text = (): string => {
       } : null,
     } : null,
     visibleNations: summary.nations.filter((nation) => nation.alive && nation.kind !== "tribe").slice(0, 20).map((nation) => ({ id: nation.id, name: nation.name, kind: nation.kind, era: nation.era, land: nation.land })),
+    leaderboard: {
+      ...ui.leaderboardState(),
+      rows: summary.nations
+        .filter((nation) => nation.kind !== "tribe")
+        .slice()
+        .sort((a, b) => {
+          const sort = ui.leaderboardState().sort;
+          return sort === "land" ? b.land - a.land : sort === "money" ? b.money - a.money : b.totalResearch - a.totalResearch;
+        })
+        .slice(0, 10)
+        .map((nation) => ({ id: nation.id, name: nation.name, land: nation.land, treasury: Math.round(nation.money), totalResearch: Math.round(nation.totalResearch) })),
+    },
+    activeShortcut: ui.activeShortcut(),
     selectedNation: summary.nations.find((nation) => nation.id === summary.selectedNation)?.name ?? null,
-    buildings: summary.buildings.filter((building) => building.owner === summary.playerId || building.cell === summary.selectedCell).map((building) => ({ id: building.id, type: building.type, state: building.state, cell: building.cell, progress: Math.round((building.progress / Math.max(1, building.buildTicks)) * 100) })),
+    buildings: summary.buildings.filter((building) => building.owner === summary.playerId || building.cell === summary.selectedCell).map((building) => ({ id: building.id, type: building.type, state: building.state, level: building.level, cell: building.cell, progress: Math.round((building.progress / Math.max(1, building.buildTicks)) * 100) })),
     attackFronts: summary.attacks.map((attack) => ({ id: attack.id, attacker: attack.attacker, defender: attack.defender, targetCell: attack.targetCell, frontCell: attack.frontCell, commitment: attack.commitment, initialPopulation: attack.initialTroops, committedPopulation: Math.round(attack.troops), capturedCells: attack.capturedCells, retreating: attack.retreating })),
     encirclements: summary.encirclements.map((status) => ({ owner: status.owner, surrounder: status.surrounder, state: status.state, secondsToActive: Math.max(0, (status.activationTick - summary.tick) / TICKS_PER_SECOND), defenseMultiplier: status.defenseMultiplier, suppliedByPort: status.suppliedByPort })),
     projectiles: summary.missiles.map((missile) => ({ id: missile.id, kind: missile.kind, owner: missile.owner, targetCell: missile.targetCell, secondsToImpact: Math.max(0, (missile.impactTick - summary.tick) / TICKS_PER_SECOND) })),
@@ -158,6 +177,7 @@ window.render_game_to_text = (): string => {
     falloutCellCount: summary.falloutCells.length,
     performance: {
       simulationHz: TICKS_PER_SECOND,
+      renderFpsTarget: Math.round(1000 / RENDER_INTERVAL_MS),
       networkHeartbeatHz: TICKS_PER_SECOND / NETWORK_BROADCAST_TICKS,
       mapRevision: simulation.mapRevision,
       networkFrameDue: simulation.networkFrameDue(),
@@ -172,6 +192,13 @@ window.__globalNations = { simulation, globe, start: startGame };
 
 window.addEventListener("keydown", (event) => {
   const tag = (event.target as HTMLElement | null)?.tagName;
+  if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && /^[1-6]$/.test(event.key)) {
+    if (ui.handleShortcut(event.key)) {
+      event.preventDefault();
+      refresh(true);
+      return;
+    }
+  }
   if (event.code === "Space" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
     event.preventDefault();
     ui.toggleOwnership();

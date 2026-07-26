@@ -12,6 +12,8 @@ export const TERRAIN_INFO: Record<TerrainKind, { name: string; color: string; at
 };
 
 export const ERA_ORDER: Era[] = ["Ancient", "Medieval", "Industrial", "Modern", "Space"];
+export const ERA_UPGRADE_COST = [0, 150, 300, 650, 900];
+export const ERA_UPGRADE_SECONDS = [0, 60, 70, 85, 100];
 
 export interface TechDefinition {
   id: string;
@@ -69,7 +71,9 @@ export const TECHS: TechDefinition[] = ERA_ORDER.flatMap((era, eraIndex) =>
     id: `${era.toLowerCase()}-${index}`,
     name,
     era,
-    cost: 70 + eraIndex * 90 + index * 8,
+    // Combined with Era-transition costs and normal research growth, three
+    // discoveries plus the transition land near a five-minute cadence.
+    cost: [130, 220, 400, 550, 760][eraIndex] + index * 10,
     description,
   })),
 );
@@ -102,6 +106,16 @@ export const BUILDINGS: Record<BuildingType, BuildingDefinition> = {
   gardens: { type: "gardens", name: "Gardens of Humanity", icon: "✿", cost: 5000, buildSeconds: 180, era: "Medieval", limit: 1, wonder: true, description: "+15% population capacity and growth." },
   mars: { type: "mars", name: "Mars Base Project", icon: "◉", cost: 18000, buildSeconds: 300, era: "Space", limit: 1, description: "Complete to win through science." },
 };
+
+export const MAX_BUILDING_LEVEL = 3;
+
+export function buildingUpgradeCost(type: BuildingType, currentLevel: number): number {
+  return Math.round(BUILDINGS[type].cost * (0.55 + currentLevel * 0.25));
+}
+
+export function buildingUpgradeSeconds(type: BuildingType, currentLevel: number): number {
+  return Math.max(12, Math.round(BUILDINGS[type].buildSeconds * (0.32 + currentLevel * 0.14)));
+}
 
 export const NATION_COLORS = [
   "#48a8ff", "#ff596d", "#f9c74f", "#43d17a", "#af75ff", "#ff8c42", "#24d6d1", "#f15bb5",
