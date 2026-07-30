@@ -2,14 +2,11 @@ import { feature } from "topojson-client";
 import atlas from "world-atlas/land-50m.json";
 import { TerrainKind, WORLD_HEIGHT, WORLD_WIDTH, type RiverRoute, type WorldData } from "./types";
 
-// A 3K Earth surface preserves narrow coastlines, island silhouettes, and
-// terrain relief while the deterministic ownership simulation remains light.
-const VISUAL_WIDTH = 3072;
-const VISUAL_HEIGHT = 1536;
-// Forest climate data remains available in TerrainKind/TERRAIN_INFO for a future
-// biome pass. The current prototype intentionally renders those regions as open land.
-const FORESTS_ENABLED = false;
-
+// A 2K procedural surface is sufficient for terrain classes and displacement;
+// the visible satellite color remains a separate cloud-free 4K texture. This
+// avoids recomputing nearly five million climate pixels at every startup.
+const VISUAL_WIDTH = 2048;
+const VISUAL_HEIGHT = 1024;
 type Geometry = { type: "Polygon" | "MultiPolygon"; coordinates: number[][][] | number[][][][] };
 type RiverDefinition = { name: string; rank: number; points: Array<[lon: number, lat: number]> };
 
@@ -61,10 +58,12 @@ function valueNoise(x: number, y: number, scale: number, seed: number): number {
 }
 
 function smoothNoise(x: number, y: number, seed: number): number {
-  const a = valueNoise(x, y, 7, seed);
-  const b = valueNoise(x, y, 29, seed + 11);
-  const c = valueNoise(x, y, 91, seed + 23);
-  return a * 0.46 + b * 0.34 + c * 0.2;
+  // Biomes should form broad geographic regions. Fine visual variation belongs
+  // in the surface material, not in the authoritative terrain classification.
+  const a = valueNoise(x, y, 58, seed);
+  const b = valueNoise(x, y, 190, seed + 11);
+  const c = valueNoise(x, y, 620, seed + 23);
+  return a * 0.42 + b * 0.37 + c * 0.21;
 }
 
 function softBand(value: number, minimum: number, maximum: number, feather: number): number {
@@ -82,7 +81,7 @@ function regionalElevation(lon: number, lat: number): number {
   const caucasus = bell(lon, 44, 12) * bell(lat, 42, 3.4) * 0.76;
   const zagros = bell(lon, 49, 14) * bell(lat, 31, 7.5) * 0.66;
   const atlas = bell(lon, -5, 13) * bell(lat, 32, 5.2) * 0.58;
-  const eastAfrica = bell(lon, 35, 7) * bell(lat, 1, 20) * 0.64;
+  const eastAfrica = bell(lon, 35, 5.2) * bell(lat, 1, 16) * 0.55;
   const ethiopian = bell(lon, 39, 7) * bell(lat, 10, 8) * 0.58;
   const drakensberg = bell(lon, 29, 8) * bell(lat, -29, 8) * 0.5;
   const alaska = bell(lon, -148, 15) * bell(lat, 62, 9) * 0.67;
@@ -119,15 +118,25 @@ function classifyTerrain(lon: number, lat: number, noise: number, moisture: numb
   const absLat = Math.abs(lat);
   if (absLat > 76 || (absLat > 67 && elevation > 0.42)) return TerrainKind.Snow;
   if (elevation > 0.94) return TerrainKind.Snow;
-  if (elevation > 0.4) return TerrainKind.Mountain;
+  if (elevation > 0.52) return TerrainKind.Mountain;
   const dry = geographicDryness(lon, lat, 1 - moisture);
   if (dry > 0.66 && elevation < 0.58) return TerrainKind.Desert;
+  if (absLat > 63 || (absLat > 58 && moisture < 0.48)) return TerrainKind.Tundra;
   const tropicalWet = Math.max(0, 1 - absLat / 25) * moisture;
-  const amazon = softBand(lon, -86, -37, 12) * softBand(lat, -26, 13, 10);
-  const congo = softBand(lon, 4, 38, 10) * softBand(lat, -17, 13, 8);
-  const southeastAsia = softBand(lon, 84, 157, 16) * softBand(lat, -18, 31, 12);
-  const rainforestBias = Math.max(amazon, congo, southeastAsia, tropicalWet);
-  if (FORESTS_ENABLED && (rainforestBias > 0.28 || (absLat < 58 && moisture + noise > 0.92))) return TerrainKind.Forest;
+  const amazon = softBand(lon, -82, -42, 9) * softBand(lat, -16, 8, 6);
+  const congo = softBand(lon, 8, 31, 6) * softBand(lat, -9, 7, 5);
+  const southeastAsia = softBand(lon, 94, 151, 13) * softBand(lat, -12, 27, 10);
+  const borealNorthAmerica = softBand(lon, -168, -52, 18) * softBand(lat, 45, 68, 8);
+  const borealEurasia = softBand(lon, 8, 170, 22) * softBand(lat, 48, 69, 8);
+  const rainforestBias = Math.max(amazon, congo, southeastAsia) * (0.62 + moisture * 0.58);
+  const borealBias = Math.max(borealNorthAmerica, borealEurasia);
+  const temperateNorthAmerica = softBand(lon, -99, -63, 9) * softBand(lat, 29, 52, 7);
+  const temperateEurope = softBand(lon, -12, 38, 12) * softBand(lat, 39, 61, 7);
+  const temperateEastAsia = softBand(lon, 101, 150, 13) * softBand(lat, 23, 53, 9);
+  const temperateBias = Math.max(temperateNorthAmerica, temperateEurope, temperateEastAsia);
+  if (rainforestBias > 0.63 || borealBias * moisture > 0.39 || temperateBias * (0.55 + moisture * 0.45) > 0.68 || tropicalWet * moisture > 0.72) {
+    return TerrainKind.Forest;
+  }
   return TerrainKind.Open;
 }
 
@@ -168,7 +177,7 @@ function drawRiverPath(ctx: CanvasRenderingContext2D, river: RiverDefinition, wi
     }
     // Keep waterways legible without turning real rivers into ocean-scale
     // trenches. Gameplay collision still uses the denser simulation mask.
-    ctx.lineWidth = river.rank === 1 ? 2.8 : river.rank === 2 ? 2.0 : 1.35;
+    ctx.lineWidth = river.rank === 1 ? 1.45 : river.rank === 2 ? 1.05 : 0.75;
     ctx.stroke();
   }
 }

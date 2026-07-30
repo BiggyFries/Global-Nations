@@ -82,11 +82,11 @@ const visualProfile = await page.evaluate(() => {
     packedElevation: globe.performanceProfile().packedElevation,
   };
 });
-if (visualProfile.simulationResolution !== "960x480" || visualProfile.visualResolution !== "3072x1536") throw new Error(`World resolution regression: ${JSON.stringify(visualProfile)}`);
-if (visualProfile.forestCells !== 0 || visualProfile.visualForestCells !== 0) throw new Error(`Forest biome is still active: ${JSON.stringify(visualProfile)}`);
-if (visualProfile.tundraCells !== 0 || visualProfile.visualTundraCells !== 0) throw new Error(`Tundra biome is still active: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.simulationResolution !== "960x480" || visualProfile.visualResolution !== "2048x1024") throw new Error(`World resolution regression: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.forestCells < 1000 || visualProfile.visualForestCells < 10000) throw new Error(`Forest coverage is too sparse: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.tundraCells < 500 || visualProfile.visualTundraCells < 5000) throw new Error(`Tundra coverage is too sparse: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.mountainCells < 1000 || visualProfile.visualMountainCells < 10000) throw new Error(`Mountain coverage is too sparse: ${JSON.stringify(visualProfile)}`);
-if (visualProfile.activeKinds.some((kind) => ![0, 1, 2, 5, 6].includes(kind))) throw new Error(`Unexpected active biome category: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.activeKinds.some((kind) => ![0, 1, 2, 3, 4, 5, 6].includes(kind))) throw new Error(`Unexpected active biome category: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.minZoom > 3.4 || visualProfile.maxZoom < 15.5 || visualProfile.pixelRatio < 1 || visualProfile.pixelRatio > 1.75 || !["384x192", "512x256"].includes(visualProfile.globeSegments) || visualProfile.ownershipTexture !== "1920x960" || !visualProfile.packedElevation) throw new Error(`Zoom or performance profile regression: ${JSON.stringify(visualProfile)}`);
 
 const neutralCampaignTarget = await page.evaluate(() => {
@@ -337,7 +337,6 @@ await page.locator("#attack-population").fill("1");
 await page.click('[data-action="fleet"]');
 await page.mouse.click(fleetTarget.point.x, fleetTarget.point.y, { button: "right" });
 await page.waitForTimeout(100);
-await page.click('[data-radial-action="fleet"]');
 const fleetLaunch = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (fleetLaunch.attackCommitment !== 0.01 || fleetLaunch.navalExpeditions.length !== 1 || fleetLaunch.navalExpeditions[0].committedPopulation !== 500) {
   throw new Error(`Fleet launch failed: ${JSON.stringify(fleetLaunch)}`);
@@ -469,10 +468,6 @@ const riverScenario = await page.evaluate(() => {
 });
 await page.locator("#attack-population").fill("12");
 await page.mouse.click(riverScenario.point.x, riverScenario.point.y, { button: "right" });
-await page.waitForTimeout(120);
-if (!(await page.locator('[data-radial-action="fleet"]').isVisible())) throw new Error(`Riverbank did not expose Fleet: ${JSON.stringify(riverScenario)}`);
-if (!(await page.locator("#radial-menu").textContent()).includes(riverScenario.riverName)) throw new Error("River command menu does not identify the waterway.");
-await page.click('[data-radial-action="fleet"]');
 await page.waitForTimeout(250);
 const riverFleet = await page.evaluate((channel) => {
   const { simulation } = window.__globalNations;

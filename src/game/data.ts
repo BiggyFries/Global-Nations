@@ -6,7 +6,7 @@ export const TERRAIN_INFO: Record<TerrainKind, { name: string; color: string; at
   [TerrainKind.Open]: { name: "Grassland", color: "#82a95b", attackLoss: 1, capacity: 10 },
   [TerrainKind.Desert]: { name: "Desert", color: "#d8bb56", attackLoss: 1.25, capacity: 5 },
   [TerrainKind.Forest]: { name: "Forest", color: "#36754a", attackLoss: 1.5, capacity: 8 },
-  [TerrainKind.Tundra]: { name: "Legacy Tundra", color: "#82a95b", attackLoss: 1, capacity: 10 },
+  [TerrainKind.Tundra]: { name: "Tundra", color: "#789683", attackLoss: 1.35, capacity: 4 },
   [TerrainKind.Mountain]: { name: "Mountain", color: "#756a50", attackLoss: 2, capacity: 3 },
   [TerrainKind.Snow]: { name: "Snow / Ice", color: "#e7f1f2", attackLoss: 5, capacity: 1 },
 };

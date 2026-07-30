@@ -475,6 +475,35 @@ export class GameUI {
       this.showToast("Buildings are placed with left-click on empty owned land.", true);
       return true;
     }
+    if (this.pending?.type === "attack" || this.pending?.type === "fleet") {
+      const action = this.pending.type;
+      const success = this.simulation.command(action === "attack"
+        ? { type: "attack", cell, commitment: this.attackCommitment }
+        : { type: "naval_attack", cell, commitment: this.attackCommitment });
+      this.showToast(
+        success
+          ? `${action === "attack" ? "Attack front opened" : "Fleet launched"} with ${Math.round(this.attackCommitment * 100)}%.`
+          : this.simulation.commandFailure() || "That order is unavailable here.",
+        !success,
+      );
+      if (success) this.pending = null;
+      this.syncShortcutState();
+      this.closeRadialMenu();
+      return true;
+    }
+    // A riverbank on the far side of a water channel has only one meaningful
+    // movement order, so a normal right-click launches the crossing directly.
+    if (this.simulation.canLaunchRiverFleet(this.simulation.playerId, cell)) {
+      const success = this.simulation.command({ type: "naval_attack", cell, commitment: this.attackCommitment });
+      this.closeRadialMenu();
+      this.showToast(
+        success
+          ? `River fleet launched with ${Math.round(this.attackCommitment * 100)}% of available population.`
+          : this.simulation.commandFailure() || "That river crossing is unavailable.",
+        !success,
+      );
+      return true;
+    }
     this.radialCell = cell;
     const menu = this.root.querySelector<HTMLElement>("#radial-menu")!;
     const ownerId = this.simulation.owner[cell];

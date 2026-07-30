@@ -109,7 +109,6 @@ export class GlobeRenderer {
   private readonly ownerPixels: Uint8Array;
   private readonly ownerTextureWidth: number;
   private readonly ownerTextureHeight: number;
-  private readonly clouds: THREE.Mesh;
   private readonly buildingGroup = new THREE.Group();
   private readonly buildingBatches = new Map<string, THREE.InstancedMesh>();
   private readonly missileGroup = new THREE.Group();
@@ -256,18 +255,22 @@ export class GlobeRenderer {
         void main() {
           vec4 terrain = texture2D(terrainMap, vUv);
           vec4 typedTerrain = texture2D(terrainModeMap, vUv);
-          vec3 satellite = texture2D(satelliteMap, vUv).rgb;
-          vec4 own = texture2D(ownerMap, vUv);
+          vec4 own = vec4(0.0);
           float landMask = step(0.004, vElevation);
           float typeCode = typedTerrain.a * 6.0;
-          float riverMask = step(2.7, typeCode) * step(typeCode, 3.3);
-          vec3 satelliteBase = mix(terrain.rgb, satellite, satelliteReady);
+          float riverMask = step(0.30, typeCode) * step(typeCode, 0.70);
+          vec3 satelliteBase = terrain.rgb;
+          if (terrainMode < 0.5) {
+            satelliteBase = mix(terrain.rgb, texture2D(satelliteMap, vUv).rgb, satelliteReady);
+            own = texture2D(ownerMap, vUv);
+          }
           satelliteBase = mix(satelliteBase, vec3(0.014, 0.16, 0.27), riverMask * 0.92);
-          vec3 color = terrainMode > 0.5 ? mix(typedTerrain.rgb, terrain.rgb, landMask * 0.12) : satelliteBase;
-          if (terrainMode < 0.5) color = mix(color, sqrt(max(color, vec3(0.0))), mix(0.01, 0.035, landMask));
+          vec3 color = terrainMode > 0.5 ? mix(typedTerrain.rgb, terrain.rgb, landMask * 0.08) : satelliteBase;
+          if (terrainMode < 0.5) color = mix(color, sqrt(max(color, vec3(0.0))), mix(0.012, 0.16, landMask));
           if (terrainMode > 0.5) {
             if (typeCode > 4.45 && typeCode < 5.55) color *= 0.84 + smoothstep(0.35, 0.92, vElevation) * 0.18;
             else if (typeCode > 5.55) color = mix(color, vec3(0.94, 0.98, 1.0), 0.42);
+            color *= 1.08;
           }
           if (showOwnership > 0.5 && landMask > 0.5 && own.a > 0.92) {
             float gray = dot(color, vec3(0.299, 0.587, 0.114));
@@ -282,9 +285,12 @@ export class GlobeRenderer {
             color = mix(color, own.rgb, own.a > 0.57 ? 0.17 : 0.115);
           }
 
-          vec4 left = texture2D(ownerMap, vUv - vec2(ownerTexel.x * 0.7, 0.0));
-          vec4 up = texture2D(ownerMap, vUv + vec2(0.0, ownerTexel.y * 0.7));
-          float edge = max(ownerDelta(own, left), ownerDelta(own, up));
+          float edge = 0.0;
+          if (showOwnership > 0.5 && terrainMode < 0.5) {
+            vec4 left = texture2D(ownerMap, vUv - vec2(ownerTexel.x * 0.7, 0.0));
+            vec4 up = texture2D(ownerMap, vUv + vec2(0.0, ownerTexel.y * 0.7));
+            edge = max(ownerDelta(own, left), ownerDelta(own, up));
+          }
           if (showOwnership > 0.5 && landMask > 0.5 && own.a > 0.02) {
             vec3 borderColor = own.a > 0.92 ? vec3(0.25, 0.22, 0.16) : own.a > 0.60 && own.a < 0.70 ? mix(own.rgb, vec3(1.0), 0.5) : vec3(0.95);
             color = mix(color, borderColor, edge * (own.a > 0.60 && own.a < 0.70 ? 0.26 : 0.16));
@@ -332,17 +338,6 @@ export class GlobeRenderer {
         fragmentShader: `varying vec3 vN; varying vec3 vV; void main(){ float i=pow(0.72-dot(vN,vV),2.4); gl_FragColor=vec4(0.15,0.58,1.0,i*0.55); }`,
       }),
     );
-    this.clouds = new THREE.Mesh(
-      new THREE.SphereGeometry(GLOBE_RADIUS * 1.011, this.performanceMode ? 72 : 112, this.performanceMode ? 36 : 56),
-      new THREE.MeshBasicMaterial({
-        map: this.createCloudTexture(),
-        transparent: true,
-        opacity: 0.045,
-        depthWrite: false,
-        blending: THREE.NormalBlending,
-      }),
-    );
-    this.clouds.rotation.y = -Math.PI / 2;
     this.spawnMarker = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.19, 8), new THREE.MeshBasicMaterial({ color: 0x76fff4, transparent: true, opacity: 0.9 }));
     this.missileRoutes = this.createRouteSegments(this.missileRoutePositions, 0xff8b42, 0.56);
     this.shipRoutes = this.createRouteSegments(this.shipRoutePositions, 0x7ce8eb, 0.32);
@@ -351,7 +346,7 @@ export class GlobeRenderer {
     this.createShipBatches();
     this.missileGroup.add(this.missileRoutes, ...this.missileBatches.values());
     this.shipGroup.add(this.shipRoutes, ...this.shipBatches.values());
-    this.scene.add(atmosphere, this.clouds, this.buildingGroup, this.missileGroup, this.shipGroup, this.spawnMarker);
+    this.scene.add(atmosphere, this.buildingGroup, this.missileGroup, this.shipGroup, this.spawnMarker);
     this.addStars();
 
     this.renderer.domElement.addEventListener("pointerdown", (event) => this.pointerDown.set(event.clientX, event.clientY));
@@ -473,37 +468,6 @@ export class GlobeRenderer {
     const hit = this.raycaster.intersectObject(this.globe)[0];
     if (!hit?.uv) return -1;
     return lonLatToCell(hit.uv.x * 360 - 180, hit.uv.y * 180 - 90, this.world);
-  }
-
-  private createCloudTexture(): THREE.CanvasTexture {
-    const canvas = document.createElement("canvas");
-    canvas.width = this.performanceMode ? 512 : 768;
-    canvas.height = canvas.width / 2;
-    const ctx = canvas.getContext("2d")!;
-    const image = ctx.createImageData(canvas.width, canvas.height);
-    for (let y = 0; y < canvas.height; y += 1) {
-      const latitude = Math.abs(y / canvas.height - 0.5) * 2;
-      for (let x = 0; x < canvas.width; x += 1) {
-        const index = y * canvas.width + x;
-        const broad = Math.sin(x * 0.029 + Math.sin(y * 0.033) * 2.4)
-          + Math.sin(x * 0.013 - y * 0.022)
-          + Math.sin(x * 0.071 + y * 0.039) * 0.48
-          + Math.sin(x * 0.137 - y * 0.091) * 0.18;
-        const density = THREE.MathUtils.smoothstep(broad / 2.65 - latitude * 0.28, 0.1, 0.61);
-        image.data[index * 4] = 224;
-        image.data[index * 4 + 1] = 238;
-        image.data[index * 4 + 2] = 244;
-        image.data[index * 4 + 3] = Math.round(density * 150);
-      }
-    }
-    ctx.putImageData(image, 0, 0);
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.generateMipmaps = false;
-    texture.minFilter = THREE.LinearFilter;
-    texture.magFilter = THREE.LinearFilter;
-    return texture;
   }
 
   private createTerrainTexture(): THREE.DataTexture {
@@ -638,9 +602,9 @@ export class GlobeRenderer {
       pixels[index] = Math.round(color[0] * shade);
       pixels[index + 1] = Math.round(color[1] * shade);
       pixels[index + 2] = Math.round(color[2] * shade);
-        // River uses the dormant mid-code band so the terrain shader can keep
-        // channels blue without confusing them with mountain or snow styling.
-        pixels[index + 3] = river ? 128 : Math.round((kind / TerrainKind.Snow) * 255);
+        // River uses a dedicated half-step below Grassland. It stays distinct
+        // now that Forest is an active terrain type again.
+        pixels[index + 3] = river ? 21 : Math.round((kind / TerrainKind.Snow) * 255);
       }
     }
     const texture = new THREE.DataTexture(pixels, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
@@ -964,7 +928,6 @@ export class GlobeRenderer {
   render(timeSeconds: number, summary: GameSummary): void {
     this.controls.update();
     (this.globe.material as THREE.ShaderMaterial).uniforms.time.value = timeSeconds;
-    this.clouds.rotation.y = -Math.PI / 2 + timeSeconds * 0.0016;
     this.updateSpawnMarker(summary.mode === "spawn" ? this.simulation.reservedCell : -1, timeSeconds);
     if (this.lastEntityTick !== summary.tick) {
       this.lastEntityTick = summary.tick;

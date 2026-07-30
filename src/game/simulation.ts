@@ -733,14 +733,16 @@ export class RoomSimulation {
       if (!river?.cells.length) continue;
       const indexByCell = new Map(river.cells.map((cell, index) => [cell, index]));
       const targetIndices = neighbors(targetCell, this.world)
-        .filter((cell) => this.world.riverMask?.[cell] === riverId)
+        // At river intersections riverMask belongs to the first rasterized
+        // waterway. Membership in this ordered route is the reliable source.
+        .filter((cell) => indexByCell.has(cell))
         .map((cell) => indexByCell.get(cell))
         .filter((index): index is number => index !== undefined);
       if (!targetIndices.length) continue;
       for (const sourceCell of this.world.landCells) {
         if (sourceCell === targetCell || this.owner[sourceCell] !== ownerId) continue;
         const sourceIndices = neighbors(sourceCell, this.world)
-          .filter((cell) => this.world.riverMask?.[cell] === riverId)
+          .filter((cell) => indexByCell.has(cell))
           .map((cell) => indexByCell.get(cell))
           .filter((index): index is number => index !== undefined);
         for (const sourceIndex of sourceIndices) {
@@ -761,6 +763,13 @@ export class RoomSimulation {
       }
     }
     return best;
+  }
+
+  canLaunchRiverFleet(ownerId: number, targetCell: number): boolean {
+    return ownerId > 0
+      && this.owner[targetCell] !== ownerId
+      && isPlayableLand(targetCell, this.world)
+      && Boolean(this.riverFleetRoute(ownerId, targetCell));
   }
 
   private createNavalExpedition(ownerId: number, targetCell: number, commitment: number): boolean {

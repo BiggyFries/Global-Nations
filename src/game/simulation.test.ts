@@ -438,6 +438,41 @@ describe("land and naval expansion", () => {
     expect(simulation.owner[channel]).toBe(0);
   });
 
+  it("keeps a river crossing navigable where two river masks intersect", () => {
+    const width = 100;
+    const height = 3;
+    const terrain = new Uint8Array(width * height);
+    const elevation = new Uint8Array(width * height);
+    const source = width + 2;
+    const sourceChannel = width + 3;
+    const targetChannel = width + 4;
+    const target = width + 5;
+    for (const cell of [source, sourceChannel, targetChannel, target]) {
+      terrain[cell] = TerrainKind.Open;
+      elevation[cell] = 40;
+    }
+    const riverMask = new Uint8Array(width * height);
+    riverMask[sourceChannel] = 2;
+    riverMask[targetChannel] = 1;
+    const world: WorldData = {
+      width, height, terrain, elevation, landCells: [source, target], riverMask,
+      rivers: [
+        { id: 1, name: "Main River", rank: 1, cells: [sourceChannel, targetChannel] },
+        { id: 2, name: "Tributary", rank: 2, cells: [sourceChannel] },
+      ],
+    };
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Delta Nation");
+    player.capital = source;
+    simulation.nations.push(player);
+    simulation.owner[source] = player.id;
+    simulation.mode = "playing";
+
+    expect(simulation.canLaunchRiverFleet(player.id, target)).toBe(true);
+    expect(simulation.command({ type: "naval_attack", cell: target, commitment: 0.2 })).toBe(true);
+    expect(simulation.navalExpeditions[0].routeCells).toEqual([source, sourceChannel, targetChannel, target]);
+  });
+
   it("does not reduce defender population when a naval landing is resolved", () => {
     const { simulation, target } = coastalSimulation();
     const defender = nation(2, "ai", "Coastal Defender");
