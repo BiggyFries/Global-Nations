@@ -299,7 +299,59 @@ describe("land and naval expansion", () => {
     const initialTroops = simulation.attacks[0].troops;
     simulation.step(20);
     expect(simulation.attacks[0].capturedCells).toBeGreaterThanOrEqual(8);
-    expect(simulation.attacks[0].troops).toBeLessThan(initialTroops * 0.987);
+    expect(simulation.attacks[0].troops).toBeLessThan(initialTroops * 0.96);
+  });
+
+  it("lets a defender commit a terrain-neutral counter-force that cancels attackers one for one", () => {
+    const world = landWorld(8, 2);
+    const simulation = new RoomSimulation(world);
+    const defender = nation(1, "human", "Counter Force");
+    const attacker = nation(2, "human", "Invader");
+    defender.capital = 5;
+    defender.land = 1;
+    attacker.capital = 4;
+    attacker.land = 1;
+    simulation.nations.push(defender, attacker);
+    simulation.owner[5] = defender.id;
+    simulation.owner[4] = attacker.id;
+    world.terrain[5] = TerrainKind.Mountain;
+    simulation.attacks.push({
+      id: 1, attacker: attacker.id, defender: defender.id, targetCell: 5, frontCell: 5,
+      commitment: 0.25, initialTroops: 2500, troops: 2500, startedTick: 0,
+      active: true, retreating: false, capturedCells: 0, sweep: false,
+    });
+    simulation.mode = "playing";
+
+    expect(simulation.command({ type: "defend_attack", attackId: 1, commitment: 0.25 })).toBe(true);
+    expect(defender.population).toBe(7500);
+    expect(simulation.attacks[0].defendingTroops).toBe(2500);
+    expect(simulation.attacks[0].countered).toBe(true);
+    simulation.step(1);
+    expect(simulation.attacks[0].active).toBe(false);
+    expect(simulation.attacks[0].troops).toBe(0);
+    expect(simulation.attacks[0].defendingTroops).toBe(0);
+    expect(defender.population).toBe(7500);
+  });
+
+  it("sets population to zero only when an attacking nation captures the final territory", () => {
+    const world = landWorld(8, 2);
+    const simulation = new RoomSimulation(world);
+    const attacker = nation(1, "human", "Conqueror");
+    const defender = nation(2, "human", "Last Stand");
+    attacker.population = 100_000;
+    attacker.maxPopulation = 120_000;
+    attacker.capital = 4;
+    defender.capital = 5;
+    defender.land = 1;
+    simulation.nations.push(attacker, defender);
+    simulation.owner[4] = attacker.id;
+    simulation.owner[5] = defender.id;
+    simulation.mode = "playing";
+
+    expect(simulation.command({ type: "attack", cell: 5, commitment: 0.5 })).toBe(true);
+    simulation.step(20);
+    expect(defender.alive).toBe(false);
+    expect(defender.population).toBe(0);
   });
 
   it("does not route a land attack across a disconnected water gap", () => {
@@ -603,7 +655,7 @@ describe("population growth", () => {
     high.step(10);
 
     expect(lowNation.population - 4000).toBeGreaterThan(highNation.population - 9000);
-    expect(lowNation.population - 4000).toBeGreaterThan(55);
+    expect(lowNation.population - 4000).toBeGreaterThan(110);
     expect(lowNation.population).toBeLessThanOrEqual(lowNation.maxPopulation);
     expect(highNation.population).toBeLessThanOrEqual(highNation.maxPopulation);
     expect(lowNation.maxPopulation).toBeCloseTo(highNation.maxPopulation);

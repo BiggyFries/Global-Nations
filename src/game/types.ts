@@ -101,6 +101,8 @@ export interface AttackFront {
   retreating: boolean;
   capturedCells: number;
   sweep?: boolean;
+  defendingTroops?: number;
+  countered?: boolean;
 }
 
 export interface NavalExpedition {
@@ -212,7 +214,7 @@ export interface NetworkFrame {
     land: number,
     eraIndex: number,
   ]>;
-  attacks: Array<[id: number, attacker: number, defender: number, frontCell: number, troops: number]>;
+  attacks: Array<[id: number, attacker: number, defender: number, frontCell: number, troops: number, defendingTroops: number]>;
   naval: Array<[id: number, owner: number, targetCell: number, population: number, arrivalTick: number]>;
   missiles: Array<[id: number, kind: MissileKind, owner: number, targetCell: number, launchTick: number, impactTick: number]>;
 }
@@ -236,6 +238,7 @@ export type GameCommand =
   | { type: "naval_attack"; cell: number; commitment: number }
   | { type: "stop_attacks" }
   | { type: "retreat_attack"; attackId: number }
+  | { type: "defend_attack"; attackId: number; commitment: number }
   | { type: "retreat_fleet"; expeditionId: number }
   | { type: "build_warship"; portId: number }
   | { type: "build"; cell: number; building: BuildingType }

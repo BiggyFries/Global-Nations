@@ -17,8 +17,10 @@ page.on("console", (message) => {
 page.on("pageerror", (error) => errors.push(error.message));
 
 await page.goto("http://127.0.0.1:5173", { waitUntil: "networkidle" });
+if (!(await page.locator(".guide-toggle").isVisible())) throw new Error("Pre-match guide option is missing.");
 await page.evaluate(() => { document.querySelector("#dev-mode").checked = true; });
 await page.click("#start-game");
+if (await page.locator('[data-panel="help"]').count()) throw new Error("Guide button must not appear in the live match HUD.");
 await page.click('[data-action="confirm-spawn"]');
 await page.waitForTimeout(200);
 
@@ -40,6 +42,7 @@ const constructionSite = await page.evaluate(() => {
 const threatCell = await page.evaluate(() => {
   const { simulation } = window.__globalNations;
   const cell = simulation.nations[0].capital;
+  simulation.setPaused(true);
   simulation.attacks.push({
     id: 900001, attacker: 2, defender: 1, targetCell: cell, frontCell: cell,
     commitment: 0.25, initialTroops: 2400, troops: 2400, startedTick: simulation.tick,
@@ -49,9 +52,10 @@ const threatCell = await page.evaluate(() => {
   return cell;
 });
 await page.waitForTimeout(120);
-const threatFocusControl = page.locator(`[data-action="focus-threat"][data-cell="${threatCell}"]`).first();
+const threatFocusControl = page.locator('[data-action="focus-threat"][data-attack-id="900001"]');
 if (!(await threatFocusControl.isVisible())) throw new Error("Incoming attack did not expose a focus control.");
 await threatFocusControl.click();
+await page.waitForTimeout(350);
 const threatFocus = await page.evaluate((cell) => {
   const { simulation, globe } = window.__globalNations;
   const point = globe.screenPositionForCell(cell);
@@ -60,9 +64,28 @@ const threatFocus = await page.evaluate((cell) => {
 if (threatFocus.selectedCell !== threatCell || Math.abs(threatFocus.point.x - 640) > 8 || Math.abs(threatFocus.point.y - 360) > 8) {
   throw new Error(`Threat focus failed: ${JSON.stringify(threatFocus)}`);
 }
+const incomingAttackLabel = page.locator('.attack-troop-label.incoming[data-attack-id="900001"]');
+if (!(await incomingAttackLabel.isVisible())) throw new Error("Incoming attack label is not clickable.");
+await incomingAttackLabel.click();
+if (!(await page.locator('[data-action="defend-attack"][data-attack-id="900001"]').isVisible())) throw new Error("Selecting an incoming attack did not expose Defend.");
+await page.locator("#attack-population").fill("25");
+const populationBeforeDefense = await page.evaluate(() => window.__globalNations.simulation.nations[0].population);
+await page.click('[data-action="defend-attack"][data-attack-id="900001"]');
+const defenseState = await page.evaluate(() => {
+  const { simulation } = window.__globalNations;
+  const attack = simulation.attacks.find((front) => front.id === 900001);
+  return { population: simulation.nations[0].population, defendingTroops: attack?.defendingTroops, countered: attack?.countered };
+});
+if (!defenseState.countered || !(defenseState.defendingTroops > 0) || defenseState.population >= populationBeforeDefense) {
+  throw new Error(`Defend counter-force failed: ${JSON.stringify(defenseState)}`);
+}
+await page.screenshot({ path: shot("incoming-defense.png") });
 constructionSite.point = await page.evaluate((cell) => {
   const { simulation, globe } = window.__globalNations;
+  const fakeAttack = simulation.attacks.find((front) => front.id === 900001);
+  simulation.nations[0].population += fakeAttack?.defendingTroops ?? 0;
   simulation.attacks.length = 0;
+  simulation.setPaused(false);
   simulation.tick += 2;
   simulation.setSelectedCell(cell);
   globe.focusCell(simulation.nations[0].capital);
@@ -103,8 +126,14 @@ const completedCityPoint = await page.evaluate((cell) => {
   return globe.screenPositionForCell(cell);
 }, constructionSite.cell);
 await page.mouse.click(completedCityPoint.x, completedCityPoint.y);
-if (!(await page.locator('[data-action="upgrade-building"]').isVisible())) throw new Error("Clicking a completed building did not expose its Upgrade action.");
-await page.click('[data-action="upgrade-building"]');
+const upgradeButton = page.locator('[data-action="upgrade-building"]');
+if (!(await upgradeButton.isVisible())) throw new Error("Clicking a completed building did not expose its Upgrade action.");
+const upgradeBox = await upgradeButton.boundingBox();
+if (!upgradeBox) throw new Error("Upgrade button has no clickable bounds.");
+await page.mouse.move(upgradeBox.x + upgradeBox.width / 2, upgradeBox.y + upgradeBox.height / 2);
+await page.mouse.down();
+await page.waitForTimeout(450);
+await page.mouse.up();
 const upgradingCity = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 const cityUpgrade = upgradingCity.buildings.find((building) => building.type === "city" && building.cell === constructionSite.cell);
 if (!cityUpgrade || cityUpgrade.state !== "upgrading" || cityUpgrade.level !== 1) throw new Error(`City upgrade did not start: ${JSON.stringify(cityUpgrade)}`);

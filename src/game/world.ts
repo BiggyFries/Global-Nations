@@ -2,10 +2,10 @@ import { feature } from "topojson-client";
 import atlas from "world-atlas/land-50m.json";
 import { TerrainKind, WORLD_HEIGHT, WORLD_WIDTH, type WorldData } from "./types";
 
-// A 2K Earth surface preserves narrow coastlines and small islands above the
-// 960x480 ownership density while the optimized shader keeps this affordable.
-const VISUAL_WIDTH = 2048;
-const VISUAL_HEIGHT = 1024;
+// A 3K Earth surface preserves narrow coastlines, island silhouettes, and
+// terrain relief while the deterministic ownership simulation remains light.
+const VISUAL_WIDTH = 3072;
+const VISUAL_HEIGHT = 1536;
 // Forest climate data remains available in TerrainKind/TERRAIN_INFO for a future
 // biome pass. The current prototype intentionally renders those regions as open land.
 const FORESTS_ENABLED = false;

@@ -32,11 +32,13 @@ function toDisplay(channel: number): number {
   return channel <= 0.0031308 ? channel * 12.92 : 1.055 * channel ** (1 / 2.4) - 0.055;
 }
 
-function setPixel(data: Uint8Array | Uint8ClampedArray, index: number, color: THREE.Color, alpha: number): void {
-  data[index * 4] = Math.round(toDisplay(color.r) * 255);
-  data[index * 4 + 1] = Math.round(toDisplay(color.g) * 255);
-  data[index * 4 + 2] = Math.round(toDisplay(color.b) * 255);
-  data[index * 4 + 3] = Math.round(alpha * 255);
+function encodedColor(color: THREE.Color, alpha: number): [number, number, number, number] {
+  return [
+    Math.round(toDisplay(color.r) * 255),
+    Math.round(toDisplay(color.g) * 255),
+    Math.round(toDisplay(color.b) * 255),
+    Math.round(alpha * 255),
+  ];
 }
 
 function rasterHash(x: number, y: number, seed: number): number {
@@ -96,6 +98,8 @@ export class GlobeRenderer {
   private readonly terrainTexture: THREE.DataTexture;
   private readonly ownerTexture: THREE.DataTexture;
   private readonly ownerPixels: Uint8Array;
+  private readonly ownerTextureWidth: number;
+  private readonly ownerTextureHeight: number;
   private readonly clouds: THREE.Mesh;
   private readonly buildingGroup = new THREE.Group();
   private readonly buildingBatches = new Map<string, THREE.InstancedMesh>();
@@ -138,12 +142,14 @@ export class GlobeRenderer {
     const hardwareThreads = navigator.hardwareConcurrency || 8;
     this.performanceMode = deviceMemory <= 8 || hardwareThreads <= 8;
     this.targetFps = this.performanceMode ? 24 : 30;
-    const globeWidthSegments = this.performanceMode ? 288 : 384;
+    const globeWidthSegments = this.performanceMode ? 384 : 512;
     const globeHeightSegments = globeWidthSegments / 2;
     this.globeSegments = `${globeWidthSegments}x${globeHeightSegments}`;
     document.documentElement.classList.toggle("performance-mode", this.performanceMode);
     this.renderer = new THREE.WebGLRenderer({ antialias: !this.performanceMode, powerPreference: "default" });
-    this.renderer.setPixelRatio(Math.min(this.performanceMode ? 1 : 1.25, Math.max(1, window.devicePixelRatio)));
+    // Render above CSS-pixel resolution even on 1× displays so coastlines,
+    // borders, labels, and ownership shaders remain clean at close zoom.
+    this.renderer.setPixelRatio(this.performanceMode ? 1.25 : 1.5);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.42;
@@ -167,13 +173,15 @@ export class GlobeRenderer {
     this.controls.zoomSpeed = 0.8;
 
     this.terrainTexture = this.createTerrainTexture();
-    this.ownerPixels = new Uint8Array(world.width * world.height * 4);
-    this.ownerTexture = new THREE.DataTexture(this.ownerPixels, world.width, world.height, THREE.RGBAFormat, THREE.UnsignedByteType);
+    this.ownerTextureWidth = world.width * 2;
+    this.ownerTextureHeight = world.height * 2;
+    this.ownerPixels = new Uint8Array(this.ownerTextureWidth * this.ownerTextureHeight * 4);
+    this.ownerTexture = new THREE.DataTexture(this.ownerPixels, this.ownerTextureWidth, this.ownerTextureHeight, THREE.RGBAFormat, THREE.UnsignedByteType);
     this.ownerTexture.colorSpace = THREE.SRGBColorSpace;
     this.ownerTexture.flipY = true;
     this.ownerTexture.wrapS = THREE.RepeatWrapping;
-    this.ownerTexture.minFilter = THREE.NearestFilter;
-    this.ownerTexture.magFilter = THREE.NearestFilter;
+    this.ownerTexture.minFilter = THREE.LinearFilter;
+    this.ownerTexture.magFilter = THREE.LinearFilter;
 
     const material = new THREE.ShaderMaterial({
       uniforms: {
@@ -181,7 +189,7 @@ export class GlobeRenderer {
         ownerMap: { value: this.ownerTexture },
         time: { value: 0 },
         showOwnership: { value: 1 },
-        ownerTexel: { value: new THREE.Vector2(1 / world.width, 1 / world.height) },
+        ownerTexel: { value: new THREE.Vector2(1 / this.ownerTextureWidth, 1 / this.ownerTextureHeight) },
       },
       vertexShader: `
         uniform sampler2D terrainMap;
@@ -563,11 +571,15 @@ export class GlobeRenderer {
     this.ownerPixels.fill(0);
     const active = new Map<number, "candidate" | "active">();
     for (const status of encirclements) for (const cell of status.cells) active.set(cell, status.state);
-    const colorCache = new Map<number, THREE.Color>();
-    for (const nation of nations) colorCache.set(nation.id, new THREE.Color(nation.color));
+    const colorCache = new Map<number, [number, number, number, number]>();
+    for (const nation of nations) colorCache.set(nation.id, encodedColor(new THREE.Color(nation.color), nation.id === this.simulation.playerId ? 0.62 : 0.46));
+    const falloutColor = encodedColor(new THREE.Color("#e33018"), 0.86);
+    const activeColor = encodedColor(new THREE.Color("#ff2d1e"), 0.88);
+    const candidateColor = encodedColor(new THREE.Color("#ffab24"), 0.77);
+    const tribeColor = encodedColor(new THREE.Color("#777168"), 0.96);
     for (let cell = 0; cell < this.simulation.owner.length; cell += 1) {
       if (this.simulation.falloutUntil[cell] > this.simulation.tick) {
-        setPixel(this.ownerPixels, cell, new THREE.Color("#e33018"), 0.86);
+        this.writeOwnerCell(cell, falloutColor);
         continue;
       }
       const owner = this.simulation.owner[cell];
@@ -575,13 +587,29 @@ export class GlobeRenderer {
       const nation = nations[owner - 1];
       if (!nation) continue;
       const state = active.get(cell);
-      if (state === "active") setPixel(this.ownerPixels, cell, new THREE.Color("#ff2d1e"), 0.88);
-      else if (state === "candidate") setPixel(this.ownerPixels, cell, new THREE.Color("#ffab24"), 0.77);
-      else if (nation.kind === "tribe") setPixel(this.ownerPixels, cell, new THREE.Color("#777168"), 0.96);
-      else setPixel(this.ownerPixels, cell, colorCache.get(owner)!, owner === this.simulation.playerId ? 0.62 : 0.46);
+      if (state === "active") this.writeOwnerCell(cell, activeColor);
+      else if (state === "candidate") this.writeOwnerCell(cell, candidateColor);
+      else if (nation.kind === "tribe") this.writeOwnerCell(cell, tribeColor);
+      else this.writeOwnerCell(cell, colorCache.get(owner)!);
     }
     this.ownerTexture.needsUpdate = true;
     this.ownershipTextureUploads += 1;
+  }
+
+  private writeOwnerCell(cell: number, color: readonly [number, number, number, number]): void {
+    const sourceX = cell % this.world.width;
+    const sourceY = Math.floor(cell / this.world.width);
+    const baseX = sourceX * 2;
+    const baseY = sourceY * 2;
+    for (let offsetY = 0; offsetY < 2; offsetY += 1) {
+      for (let offsetX = 0; offsetX < 2; offsetX += 1) {
+        const index = ((baseY + offsetY) * this.ownerTextureWidth + baseX + offsetX) * 4;
+        this.ownerPixels[index] = color[0];
+        this.ownerPixels[index + 1] = color[1];
+        this.ownerPixels[index + 2] = color[2];
+        this.ownerPixels[index + 3] = color[3];
+      }
+    }
   }
 
   private updateBuildings(buildings: Building[]): void {
@@ -797,14 +825,17 @@ export class GlobeRenderer {
       if (!label) {
         label = document.createElement("div");
         label.className = "attack-troop-label";
+        label.dataset.action = "select-attack";
         this.labelLayer.appendChild(label);
         this.attackLabels.set(attack.id, label);
       }
       const incoming = attack.defender === this.simulation.playerId;
       label.classList.toggle("incoming", incoming);
       const attacker = nations[attack.attacker - 1];
-      label.textContent = `${incoming ? "▼" : "▲"} ${Math.max(0, Math.round(attack.troops)).toLocaleString()}`;
-      label.title = `${attacker?.name ?? "Nation"} committed population`;
+      label.dataset.attackId = String(attack.id);
+      label.dataset.cell = String(attack.frontCell);
+      label.textContent = `${incoming ? "▼" : "▲"} ${Math.max(0, Math.round(attack.troops)).toLocaleString()}${(attack.defendingTroops ?? 0) > 0 ? ` · ◇ ${Math.round(attack.defendingTroops ?? 0).toLocaleString()}` : ""}`;
+      label.title = incoming ? `Select ${attacker?.name ?? "nation"} attack to defend` : `${attacker?.name ?? "Nation"} committed population`;
       const point = this.screenPositionForCell(attack.frontCell);
       label.style.transform = `translate(-50%, -50%) translate(${point.x}px, ${point.y}px)`;
       label.style.display = point.visible ? "block" : "none";
@@ -842,10 +873,11 @@ export class GlobeRenderer {
     this.renderer.render(this.scene, this.camera);
   }
 
-  performanceProfile(): { pixelRatio: number; ownershipTextureUploads: number; globeSegments: string; earthTexture: string; packedElevation: boolean; performanceMode: boolean; targetFps: number; drawCalls: number; geometries: number } {
+  performanceProfile(): { pixelRatio: number; ownershipTextureUploads: number; ownershipTexture: string; globeSegments: string; earthTexture: string; packedElevation: boolean; performanceMode: boolean; targetFps: number; drawCalls: number; geometries: number } {
     return {
       pixelRatio: this.renderer.getPixelRatio(),
       ownershipTextureUploads: this.ownershipTextureUploads,
+      ownershipTexture: `${this.ownerTextureWidth}x${this.ownerTextureHeight}`,
       globeSegments: this.globeSegments,
       earthTexture: `${this.world.visualWidth ?? this.world.width}x${this.world.visualHeight ?? this.world.height}`,
       packedElevation: true,
@@ -872,10 +904,17 @@ export class GlobeRenderer {
   focusCell(cell: number, distance?: number): void {
     const normal = surfaceVector(cell, this.world, 1).normalize();
     const targetDistance = distance ?? this.camera.position.length();
+    const damping = this.controls.enableDamping;
+    // Drain any queued drag inertia before positioning the camera. Without
+    // this, the next OrbitControls update could slide a focused attack away
+    // from the exact center of the screen.
+    this.controls.enableDamping = false;
+    this.controls.update();
     this.controls.target.set(0, 0, 0);
     this.camera.position.copy(normal.multiplyScalar(targetDistance));
     this.camera.lookAt(0, 0, 0);
     this.controls.update();
+    this.controls.enableDamping = damping;
   }
 
   setOwnershipVisible(visible: boolean): void {
