@@ -100,6 +100,7 @@ export interface AttackFront {
   active: boolean;
   retreating: boolean;
   capturedCells: number;
+  sweep?: boolean;
 }
 
 export interface NavalExpedition {

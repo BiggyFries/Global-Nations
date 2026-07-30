@@ -138,7 +138,7 @@ export class GlobeRenderer {
     const hardwareThreads = navigator.hardwareConcurrency || 8;
     this.performanceMode = deviceMemory <= 8 || hardwareThreads <= 8;
     this.targetFps = this.performanceMode ? 24 : 30;
-    const globeWidthSegments = this.performanceMode ? 224 : 288;
+    const globeWidthSegments = this.performanceMode ? 288 : 384;
     const globeHeightSegments = globeWidthSegments / 2;
     this.globeSegments = `${globeWidthSegments}x${globeHeightSegments}`;
     document.documentElement.classList.toggle("performance-mode", this.performanceMode);
@@ -222,7 +222,7 @@ export class GlobeRenderer {
           vec4 own = texture2D(ownerMap, vUv);
           float landMask = step(0.004, vElevation);
           vec3 color = terrain.rgb;
-          color = mix(color, sqrt(max(color, vec3(0.0))), mix(0.08, 0.3, landMask));
+          color = mix(color, sqrt(max(color, vec3(0.0))), mix(0.035, 0.13, landMask));
           if (showOwnership > 0.5 && landMask > 0.5 && own.a > 0.92) {
             float gray = dot(color, vec3(0.299, 0.587, 0.114));
             float pulse = 0.88 + 0.055 * sin(time * 1.7 + vUv.x * 42.0);
@@ -276,7 +276,7 @@ export class GlobeRenderer {
     this.scene.add(sun);
 
     const atmosphere = new THREE.Mesh(
-      new THREE.SphereGeometry(GLOBE_RADIUS * 1.025, this.performanceMode ? 40 : 56, this.performanceMode ? 20 : 28),
+      new THREE.SphereGeometry(GLOBE_RADIUS * 1.025, this.performanceMode ? 48 : 64, this.performanceMode ? 24 : 32),
       new THREE.ShaderMaterial({
         transparent: true,
         side: THREE.BackSide,
@@ -286,11 +286,11 @@ export class GlobeRenderer {
       }),
     );
     this.clouds = new THREE.Mesh(
-      new THREE.SphereGeometry(GLOBE_RADIUS * 1.011, this.performanceMode ? 64 : 96, this.performanceMode ? 32 : 48),
+      new THREE.SphereGeometry(GLOBE_RADIUS * 1.011, this.performanceMode ? 72 : 112, this.performanceMode ? 36 : 56),
       new THREE.MeshBasicMaterial({
         map: this.createCloudTexture(),
         transparent: true,
-        opacity: 0.09,
+        opacity: 0.115,
         depthWrite: false,
         blending: THREE.NormalBlending,
       }),
@@ -430,7 +430,7 @@ export class GlobeRenderer {
 
   private createCloudTexture(): THREE.CanvasTexture {
     const canvas = document.createElement("canvas");
-    canvas.width = this.performanceMode ? 384 : 512;
+    canvas.width = this.performanceMode ? 512 : 768;
     canvas.height = canvas.width / 2;
     const ctx = canvas.getContext("2d")!;
     const image = ctx.createImageData(canvas.width, canvas.height);
@@ -438,10 +438,11 @@ export class GlobeRenderer {
       const latitude = Math.abs(y / canvas.height - 0.5) * 2;
       for (let x = 0; x < canvas.width; x += 1) {
         const index = y * canvas.width + x;
-        const broad = Math.sin(x * 0.038 + Math.sin(y * 0.041) * 2.2)
-          + Math.sin(x * 0.017 - y * 0.029)
-          + Math.sin(x * 0.083 + y * 0.047) * 0.45;
-        const density = THREE.MathUtils.smoothstep(broad / 2.45 - latitude * 0.3, 0.12, 0.62);
+        const broad = Math.sin(x * 0.029 + Math.sin(y * 0.033) * 2.4)
+          + Math.sin(x * 0.013 - y * 0.022)
+          + Math.sin(x * 0.071 + y * 0.039) * 0.48
+          + Math.sin(x * 0.137 - y * 0.091) * 0.18;
+        const density = THREE.MathUtils.smoothstep(broad / 2.65 - latitude * 0.28, 0.1, 0.61);
         image.data[index * 4] = 224;
         image.data[index * 4 + 1] = 238;
         image.data[index * 4 + 2] = 244;
@@ -472,43 +473,57 @@ export class GlobeRenderer {
       const latitude = Math.abs(y / heightPixels - 0.5) * 2;
       const broad = rasterNoise(x, y, 155, 43) * 0.6 + rasterNoise(x, y, 430, 71) * 0.4;
       const detail = rasterNoise(x, y, 38, 113) * 0.55 + rasterNoise(x, y, 92, 151) * 0.45;
+      const fine = rasterNoise(x, y, 13, 197);
+      const leftX = (x - 1 + width) % width;
+      const rightX = (x + 1) % width;
+      const upY = Math.max(0, y - 1);
+      const downY = Math.min(heightPixels - 1, y + 1);
+      const leftHeight = elevation[y * width + leftX] / 255;
+      const rightHeight = elevation[y * width + rightX] / 255;
+      const upHeight = elevation[upY * width + x] / 255;
+      const downHeight = elevation[downY * width + x] / 255;
+      const slopeLight = kind === TerrainKind.Ocean
+        ? 1
+        : THREE.MathUtils.clamp(0.9 + (leftHeight - rightHeight) * 9 + (downHeight - upHeight) * 6, 0.62, 1.24);
       let red: number;
       let green: number;
       let blue: number;
       if (kind === TerrainKind.Ocean) {
-        const oceanTone = 0.76 + broad * 0.18 - latitude * 0.045;
-        red = 4 * oceanTone;
-        green = 34 * oceanTone;
-        blue = 65 * oceanTone;
+        const neighborLand = terrain[y * width + leftX] !== TerrainKind.Ocean
+          || terrain[y * width + rightX] !== TerrainKind.Ocean
+          || terrain[upY * width + x] !== TerrainKind.Ocean
+          || terrain[downY * width + x] !== TerrainKind.Ocean;
+        const oceanTone = 0.72 + broad * 0.17 + detail * 0.045 - latitude * 0.04;
+        const shallow = neighborLand ? 0.38 : 0;
+        red = 3 * oceanTone + shallow * 15;
+        green = 28 * oceanTone + shallow * 74;
+        blue = 58 * oceanTone + shallow * 82;
       } else if (kind === TerrainKind.Desert) {
-        const warm = 0.8 + broad * 0.18 + detail * 0.07;
-        red = 205 * warm;
-        green = 168 * warm;
-        blue = 91 * warm;
+        const warm = 0.78 + broad * 0.16 + detail * 0.08 + fine * 0.025;
+        red = 211 * warm * slopeLight;
+        green = 167 * warm * slopeLight;
+        blue = 89 * (0.88 + broad * 0.12) * slopeLight;
       } else if (kind === TerrainKind.Mountain) {
-        const left = elevation[y * width + ((x - 1 + width) % width)] / 255;
-        const right = elevation[y * width + ((x + 1) % width)] / 255;
-        const up = elevation[Math.max(0, y - 1) * width + x] / 255;
-        const down = elevation[Math.min(heightPixels - 1, y + 1) * width + x] / 255;
-        const slopeLight = THREE.MathUtils.clamp(0.82 + (left - right) * 10 + (down - up) * 7, 0.55, 1.28);
         const rock = THREE.MathUtils.smoothstep(height, 0.38, 0.9);
-        red = (77 + rock * 31 + detail * 9) * slopeLight;
-        green = (75 + rock * 25 + detail * 7) * slopeLight;
-        blue = (65 + rock * 21 + detail * 7) * slopeLight;
+        // Keep permanent snow to the highest ridgelines. A lower threshold
+        // made entire ranges read as glowing white bands from hemisphere view.
+        const peakSnow = THREE.MathUtils.smoothstep(height + fine * 0.025, 0.9, 0.99);
+        red = THREE.MathUtils.lerp(68 + rock * 38 + detail * 10, 188, peakSnow) * slopeLight;
+        green = THREE.MathUtils.lerp(70 + rock * 31 + detail * 8, 194, peakSnow) * slopeLight;
+        blue = THREE.MathUtils.lerp(62 + rock * 27 + detail * 7, 198, peakSnow) * slopeLight;
       } else if (kind === TerrainKind.Snow) {
-        const iceShade = 0.88 + broad * 0.1 + detail * 0.035;
+        const iceShade = (0.84 + broad * 0.11 + detail * 0.04 + fine * 0.018) * slopeLight;
         red = 221 * iceShade;
         green = 234 * iceShade;
         blue = 240 * iceShade;
       } else {
-        // Broad chlorophyll, seasonal dryness, latitude, and upland color mimic
-        // satellite imagery while the gameplay category remains Grassland.
         const moisture = THREE.MathUtils.clamp(broad * 0.72 + detail * 0.28 - latitude * 0.13, 0, 1);
         const upland = THREE.MathUtils.smoothstep(height, 0.12, 0.38);
         const seasonalDryness = THREE.MathUtils.clamp(detail * 0.6 + latitude * 0.25 - moisture * 0.45, 0, 1);
-        red = 49 + (1 - moisture) * 47 + seasonalDryness * 23 + upland * 18;
-        green = 91 + moisture * 63 - seasonalDryness * 21 - upland * 18;
-        blue = 43 + moisture * 18 + upland * 12;
+        const tropical = THREE.MathUtils.clamp(1 - latitude * 2.1, 0, 1) * moisture;
+        red = (38 + (1 - moisture) * 55 + seasonalDryness * 24 + upland * 20 + fine * 5 - tropical * 10) * slopeLight;
+        green = (78 + moisture * 68 - seasonalDryness * 24 - upland * 19 + fine * 7 + tropical * 10) * slopeLight;
+        blue = (31 + moisture * 22 + upland * 13 + fine * 3) * slopeLight;
       }
       const landLight = kind === TerrainKind.Ocean ? 1 : 0.94 + height * 0.12;
       pixels[index * 4] = Math.round(THREE.MathUtils.clamp(red * landLight, 0, 255));

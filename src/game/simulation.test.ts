@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ERA_ORDER, TECHS } from "./data";
+import { BUILDINGS, ERA_ORDER, MAX_BUILDING_LEVEL, TECHS, buildingUpgradeCost } from "./data";
 import { RoomSimulation } from "./simulation";
 import { TICKS_PER_SECOND, TerrainKind, type Nation, type WorldData } from "./types";
 
@@ -251,6 +251,55 @@ describe("land and naval expansion", () => {
     expect(simulation.attacks.every((front) => front.defender === defender.id)).toBe(true);
     expect(simulation.attacks.reduce((total, front) => total + front.troops, 0)).toBe(4000);
     expect(player.population).toBe(6000);
+  });
+
+  it("opens continuous all-front campaigns across connected neutral land", () => {
+    const world = landWorld(16, 9);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Open Frontier");
+    player.kind = "tribe";
+    player.population = 100000;
+    simulation.nations.push(player);
+    for (let y = 0; y < world.height; y += 1) simulation.owner[y * world.width] = player.id;
+    player.land = world.height;
+    simulation.mode = "playing";
+
+    expect(simulation.command({ type: "attack_all", cell: 4 * world.width + 10, commitment: 0.6 })).toBe(true);
+    expect(simulation.attacks.length).toBeGreaterThan(1);
+    expect(simulation.attacks.every((front) => front.defender === 0 && front.sweep)).toBe(true);
+
+    simulation.step(800);
+    expect(simulation.owner.every((owner) => owner === player.id)).toBe(true);
+    expect(simulation.attacks.every((front) => !front.active)).toBe(true);
+  });
+
+  it("keeps ten people at home even when committing 99 percent", () => {
+    const world = landWorld(4, 2);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Population Floor");
+    player.population = 100;
+    simulation.nations.push(player);
+    simulation.owner[0] = player.id;
+    simulation.mode = "playing";
+
+    expect(simulation.command({ type: "attack", cell: 1, commitment: 0.99 })).toBe(true);
+    expect(player.population).toBe(10);
+    expect(simulation.attacks[0].troops).toBe(90);
+  });
+
+  it("charges substantial population attrition while taking open land", () => {
+    const world = landWorld(16, 2);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Costly Expansion");
+    simulation.nations.push(player);
+    simulation.owner[0] = player.id;
+    simulation.mode = "playing";
+
+    expect(simulation.command({ type: "attack", cell: 15, commitment: 0.5 })).toBe(true);
+    const initialTroops = simulation.attacks[0].troops;
+    simulation.step(20);
+    expect(simulation.attacks[0].capturedCells).toBeGreaterThanOrEqual(8);
+    expect(simulation.attacks[0].troops).toBeLessThan(initialTroops * 0.987);
   });
 
   it("does not route a land attack across a disconnected water gap", () => {
@@ -506,7 +555,32 @@ describe("fallout and Port fleets", () => {
     expect(port.state).toBe("completed");
     expect(port.level).toBe(2);
     expect(simulation.command({ type: "build_warship", portId: port.id })).toBe(true);
-    expect(simulation.warships[0].maxHealth).toBe(120);
+    expect(simulation.warships[0].maxHealth).toBe(108);
+  });
+
+  it("repairs damaged buildings and supports fixed-cost upgrades through level 100", () => {
+    const world = landWorld(8, 4);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Century Builders");
+    player.money = 1_000_000;
+    simulation.nations.push(player);
+    simulation.owner[10] = player.id;
+    simulation.buildings.push({
+      id: 1, type: "city", owner: player.id, cell: 10, state: "damaged", progress: 0,
+      buildTicks: 1, integrity: 40, level: 99, wonder: false, cooldownUntil: 0,
+    });
+    simulation.mode = "playing";
+
+    expect(simulation.command({ type: "repair", buildingId: 1 })).toBe(true);
+    simulation.step(simulation.buildings[0].buildTicks);
+    expect(simulation.buildings[0].state).toBe("completed");
+    expect(buildingUpgradeCost("city", 1)).toBe(BUILDINGS.city.cost);
+    expect(buildingUpgradeCost("city", 99)).toBe(BUILDINGS.city.cost);
+    expect(simulation.command({ type: "upgrade_building", buildingId: 1 })).toBe(true);
+    simulation.step(simulation.buildings[0].buildTicks);
+    expect(simulation.buildings[0].level).toBe(MAX_BUILDING_LEVEL);
+    expect(simulation.command({ type: "upgrade_building", buildingId: 1 })).toBe(false);
+    expect(simulation.commandFailure()).toContain("level 100");
   });
 });
 
@@ -529,6 +603,7 @@ describe("population growth", () => {
     high.step(10);
 
     expect(lowNation.population - 4000).toBeGreaterThan(highNation.population - 9000);
+    expect(lowNation.population - 4000).toBeGreaterThan(55);
     expect(lowNation.population).toBeLessThanOrEqual(lowNation.maxPopulation);
     expect(highNation.population).toBeLessThanOrEqual(highNation.maxPopulation);
     expect(lowNation.maxPopulation).toBeCloseTo(highNation.maxPopulation);

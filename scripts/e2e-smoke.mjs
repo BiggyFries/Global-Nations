@@ -36,6 +36,39 @@ const constructionSite = await page.evaluate(() => {
   if (cell === undefined) throw new Error("No owned construction site");
   return { cell, point: globe.screenPositionForCell(cell) };
 });
+
+const threatCell = await page.evaluate(() => {
+  const { simulation } = window.__globalNations;
+  const cell = simulation.nations[0].capital;
+  simulation.attacks.push({
+    id: 900001, attacker: 2, defender: 1, targetCell: cell, frontCell: cell,
+    commitment: 0.25, initialTroops: 2400, troops: 2400, startedTick: simulation.tick,
+    active: true, retreating: false, capturedCells: 0, sweep: false,
+  });
+  simulation.tick += 2;
+  return cell;
+});
+await page.waitForTimeout(120);
+const threatFocusControl = page.locator(`[data-action="focus-threat"][data-cell="${threatCell}"]`).first();
+if (!(await threatFocusControl.isVisible())) throw new Error("Incoming attack did not expose a focus control.");
+await threatFocusControl.click();
+const threatFocus = await page.evaluate((cell) => {
+  const { simulation, globe } = window.__globalNations;
+  const point = globe.screenPositionForCell(cell);
+  return { selectedCell: simulation.selectedCell, point };
+}, threatCell);
+if (threatFocus.selectedCell !== threatCell || Math.abs(threatFocus.point.x - 640) > 8 || Math.abs(threatFocus.point.y - 360) > 8) {
+  throw new Error(`Threat focus failed: ${JSON.stringify(threatFocus)}`);
+}
+constructionSite.point = await page.evaluate((cell) => {
+  const { simulation, globe } = window.__globalNations;
+  simulation.attacks.length = 0;
+  simulation.tick += 2;
+  simulation.setSelectedCell(cell);
+  globe.focusCell(simulation.nations[0].capital);
+  return globe.screenPositionForCell(cell);
+}, constructionSite.cell);
+
 await page.click('[data-panel="build"]');
 await page.click('[data-building="city"]');
 await page.mouse.click(constructionSite.point.x, constructionSite.point.y);
@@ -82,6 +115,27 @@ await page.evaluate((cell) => {
 }, constructionSite.cell);
 const upgradedCity = await page.evaluate((cell) => JSON.parse(window.render_game_to_text()).buildings.find((building) => building.type === "city" && building.cell === cell), constructionSite.cell);
 if (!upgradedCity || upgradedCity.state !== "completed" || upgradedCity.level !== 2) throw new Error(`City did not reach level 2: ${JSON.stringify(upgradedCity)}`);
+
+await page.evaluate((cell) => {
+  const { simulation } = window.__globalNations;
+  simulation.command({ type: "dev_resources" });
+  const city = simulation.buildings.find((building) => building.cell === cell && building.type === "city");
+  city.state = "damaged";
+  city.integrity = 40;
+  simulation.setSelectedCell(cell);
+  simulation.tick += 2;
+}, constructionSite.cell);
+await page.waitForTimeout(120);
+if (!(await page.locator('[data-action="repair"]').isVisible())) throw new Error("Damaged building did not expose its Repair action.");
+await page.click('[data-action="repair"]');
+const repairingCity = await page.evaluate((cell) => JSON.parse(window.render_game_to_text()).buildings.find((building) => building.type === "city" && building.cell === cell), constructionSite.cell);
+if (!repairingCity || repairingCity.state !== "repairing") throw new Error(`Repair button did not start repairs: ${JSON.stringify(repairingCity)}`);
+await page.evaluate((cell) => {
+  const city = window.__globalNations.simulation.buildings.find((building) => building.cell === cell && building.type === "city");
+  window.advanceTime((city.buildTicks + 1) * 100);
+}, constructionSite.cell);
+const repairedCity = await page.evaluate((cell) => JSON.parse(window.render_game_to_text()).buildings.find((building) => building.type === "city" && building.cell === cell), constructionSite.cell);
+if (!repairedCity || repairedCity.state !== "completed" || repairedCity.level !== 2) throw new Error(`City repair did not complete: ${JSON.stringify(repairedCity)}`);
 
 await page.evaluate(() => {
   const { simulation } = window.__globalNations;

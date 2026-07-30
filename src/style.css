@@ -120,6 +120,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline:2px so
 .threat-row small { margin-top:2px; color:#8299a4; font-size:7px; }
 .threat-row.outgoing>i { color:#68d9dd; }
 .threat-row button { border:1px solid rgba(93,196,255,.28); background:#0c2634; color:#9dd9e1; padding:4px 6px; font-size:7px; cursor:pointer; }
+.threat-row .threat-focus { min-width:25px; color:#d8fbff; font-size:12px; line-height:1; }
+.threat-actions { display:flex; align-items:center; gap:4px; }
 .threat-flash { position:fixed; inset:0; z-index:45; pointer-events:none; opacity:0; box-shadow:inset 0 0 0 0 rgba(255,43,26,0); }
 .threat-flash.active { animation:threat-pulse 1.65s ease-out; }
 @keyframes threat-pulse {

@@ -2,11 +2,10 @@ import { feature } from "topojson-client";
 import atlas from "world-atlas/land-50m.json";
 import { TerrainKind, WORLD_HEIGHT, WORLD_WIDTH, type WorldData } from "./types";
 
-// A 1.5K Earth surface keeps coastlines above the 960x480 ownership density
-// while cutting terrain-generation work and the packed GPU texture by 44%
-// versus the previous 2048x1024 layer.
-const VISUAL_WIDTH = 1536;
-const VISUAL_HEIGHT = 768;
+// A 2K Earth surface preserves narrow coastlines and small islands above the
+// 960x480 ownership density while the optimized shader keeps this affordable.
+const VISUAL_WIDTH = 2048;
+const VISUAL_HEIGHT = 1024;
 // Forest climate data remains available in TerrainKind/TERRAIN_INFO for a future
 // biome pass. The current prototype intentionally renders those regions as open land.
 const FORESTS_ENABLED = false;
@@ -121,6 +120,7 @@ function drawPolygon(ctx: CanvasRenderingContext2D, polygon: number[][][], width
     ctx.beginPath();
     for (const ring of polygon) drawRing(ctx, ring, width, height, offset);
     ctx.fill("evenodd");
+    ctx.stroke();
   }
 }
 
@@ -133,6 +133,10 @@ export function createWorld(seed = 42): WorldData {
   ctx.fillStyle = "#000";
   ctx.fillRect(0, 0, VISUAL_WIDTH, VISUAL_HEIGHT);
   ctx.fillStyle = "#fff";
+  ctx.strokeStyle = "#fff";
+  ctx.lineWidth = 2.2;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
   const atlasData = atlas as unknown as { objects: { land: never } };
   const collection = feature(atlas as never, atlasData.objects.land) as unknown as { features: Array<{ geometry: Geometry }> };
   for (const item of collection.features) {

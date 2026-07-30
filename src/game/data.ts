@@ -93,13 +93,13 @@ export interface BuildingDefinition {
 
 export const BUILDINGS: Record<BuildingType, BuildingDefinition> = {
   capital: { type: "capital", name: "Capital", icon: "♜", cost: 0, buildSeconds: 0, era: "Ancient", limit: 1, description: "The physical heart and founding point of a nation." },
-  city: { type: "city", name: "City", icon: "◆", cost: 650, buildSeconds: 45, era: "Ancient", limit: 3, description: "Raises population capacity and growth." },
-  fortress: { type: "fortress", name: "Fortress", icon: "⬟", cost: 900, buildSeconds: 60, era: "Medieval", limit: 5, description: "Adds strong local defense." },
-  port: { type: "port", name: "Port", icon: "⚓", cost: 800, buildSeconds: 60, era: "Medieval", limit: 4, coastal: true, description: "Creates trade and supplies coastal pockets." },
-  university: { type: "university", name: "University", icon: "▥", cost: 1200, buildSeconds: 75, era: "Industrial", limit: 2, description: "Increases research output." },
-  market: { type: "market", name: "Market", icon: "◇", cost: 700, buildSeconds: 40, era: "Industrial", limit: 3, description: "Improves tax and trade income." },
-  silo: { type: "silo", name: "Missile Silo", icon: "▲", cost: 4200, buildSeconds: 120, era: "Modern", limit: 10, description: "Launches expensive strategic missiles." },
-  sam: { type: "sam", name: "SAM Battery", icon: "⌁", cost: 2600, buildSeconds: 90, era: "Modern", limit: 4, description: "Automatically intercepts incoming missiles." },
+  city: { type: "city", name: "City", icon: "◆", cost: 650, buildSeconds: 45, era: "Ancient", limit: 50, description: "Raises population capacity and growth." },
+  fortress: { type: "fortress", name: "Fortress", icon: "⬟", cost: 900, buildSeconds: 60, era: "Medieval", limit: 50, description: "Adds strong local defense." },
+  port: { type: "port", name: "Port", icon: "⚓", cost: 800, buildSeconds: 60, era: "Medieval", limit: 50, coastal: true, description: "Creates trade and supplies coastal pockets." },
+  university: { type: "university", name: "University", icon: "▥", cost: 1200, buildSeconds: 75, era: "Industrial", limit: 50, description: "Increases research output." },
+  market: { type: "market", name: "Market", icon: "◇", cost: 700, buildSeconds: 40, era: "Industrial", limit: 50, description: "Improves tax and trade income." },
+  silo: { type: "silo", name: "Missile Silo", icon: "▲", cost: 4200, buildSeconds: 120, era: "Modern", limit: 50, description: "Launches expensive strategic missiles." },
+  sam: { type: "sam", name: "SAM Battery", icon: "⌁", cost: 2600, buildSeconds: 90, era: "Modern", limit: 50, description: "Automatically intercepts incoming missiles." },
   archive: { type: "archive", name: "Archive of Ages", icon: "▤", cost: 5000, buildSeconds: 180, era: "Medieval", limit: 1, wonder: true, description: "+20% national research." },
   exchange: { type: "exchange", name: "Grand Exchange", icon: "◈", cost: 5500, buildSeconds: 180, era: "Industrial", limit: 1, wonder: true, description: "+20% national income." },
   command: { type: "command", name: "Hall of Command", icon: "✦", cost: 6000, buildSeconds: 180, era: "Modern", limit: 1, wonder: true, description: "+20% general XP and defense." },
@@ -107,14 +107,14 @@ export const BUILDINGS: Record<BuildingType, BuildingDefinition> = {
   mars: { type: "mars", name: "Mars Base Project", icon: "◉", cost: 18000, buildSeconds: 300, era: "Space", limit: 1, description: "Complete to win through science." },
 };
 
-export const MAX_BUILDING_LEVEL = 3;
+export const MAX_BUILDING_LEVEL = 100;
 
-export function buildingUpgradeCost(type: BuildingType, currentLevel: number): number {
-  return Math.round(BUILDINGS[type].cost * (0.55 + currentLevel * 0.25));
+export function buildingUpgradeCost(type: BuildingType, _currentLevel: number): number {
+  return BUILDINGS[type].cost;
 }
 
-export function buildingUpgradeSeconds(type: BuildingType, currentLevel: number): number {
-  return Math.max(12, Math.round(BUILDINGS[type].buildSeconds * (0.32 + currentLevel * 0.14)));
+export function buildingUpgradeSeconds(type: BuildingType, _currentLevel: number): number {
+  return Math.max(8, Math.round(BUILDINGS[type].buildSeconds * 0.35));
 }
 
 export const NATION_COLORS = [

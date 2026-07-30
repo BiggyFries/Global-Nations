@@ -263,8 +263,13 @@ export class GameUI {
       else if (action === "upgrade-building") {
         const success = this.simulation.command({ type: "upgrade_building", buildingId: Number(target.dataset.buildingId) });
         this.showToast(success ? "Building upgrade started." : this.simulation.commandFailure(), !success);
+        this.renderInspector(this.simulation.summary());
       }
-      else if (action === "repair") this.simulation.command({ type: "repair", buildingId: Number(target.dataset.buildingId) });
+      else if (action === "repair") {
+        const success = this.simulation.command({ type: "repair", buildingId: Number(target.dataset.buildingId) });
+        this.showToast(success ? "Building repair started." : this.simulation.commandFailure(), !success);
+        this.renderInspector(this.simulation.summary());
+      }
       else if (action === "upgrade-era") {
         const success = this.simulation.command({ type: "upgrade_era" });
         this.showToast(success ? "Era transition started." : this.simulation.commandFailure(), !success);
@@ -278,6 +283,7 @@ export class GameUI {
         this.syncShortcutState();
         this.showToast("Select owned land for the Mars Base launch complex.");
       } else if (action === "focus") this.focusHandler(Number(target.dataset.cell));
+      else if (action === "focus-threat") this.focusHandler(Number(target.dataset.cell));
       else if (action === "focus-nation") {
         const nation = this.simulation.nations[Number(target.dataset.nationId) - 1];
         if (nation?.capital >= 0) this.focusHandler(nation.capital);
@@ -454,7 +460,7 @@ export class GameUI {
     const buttons: string[] = [];
     if (ownerId !== this.simulation.playerId) {
       buttons.push(`<button data-radial-action="attack" data-cell="${cell}" data-nation="${ownerId}"><b>⚔</b><span>Attack</span></button>`);
-      if (ownerId > 0) buttons.push(`<button data-radial-action="attack-all" data-cell="${cell}" data-nation="${ownerId}"><b>✣</b><span>All fronts</span></button>`);
+      buttons.push(`<button data-radial-action="attack-all" data-cell="${cell}" data-nation="${ownerId}"><b>✣</b><span>All fronts</span></button>`);
       if (coastal) buttons.push(`<button data-radial-action="fleet" data-cell="${cell}" data-nation="${ownerId}"><b>≋</b><span>Fleet</span></button>`);
       if (owner && owner.kind !== "tribe") {
         const allied = Boolean(player?.allies.includes(owner.id));
@@ -491,7 +497,7 @@ export class GameUI {
       successText = `Independent front opened with ${Math.round(this.attackCommitment * 100)}% of available population.`;
     } else if (action === "attack-all") {
       success = this.simulation.command({ type: "attack_all", cell, commitment: this.attackCommitment });
-      successText = `Coordinated fronts opened with ${Math.round(this.attackCommitment * 100)}% total population.`;
+      successText = `Continuous campaign opened with ${Math.round(this.attackCommitment * 100)}% total population.`;
     } else if (action === "fleet") {
       success = this.simulation.command({ type: "naval_attack", cell, commitment: this.attackCommitment });
       successText = `Invasion fleet launched with ${Math.round(this.attackCommitment * 100)}% of available population.`;
@@ -509,6 +515,7 @@ export class GameUI {
       const building = this.simulation.buildings.find((item) => item.cell === cell && item.owner === this.simulation.playerId);
       success = Boolean(building) && this.simulation.command({ type: "upgrade_building", buildingId: building?.id ?? -1 });
       successText = `${building ? BUILDINGS[building.type].name : "Building"} upgrade started.`;
+      this.renderInspector(this.simulation.summary());
     }
     this.showToast(success ? successText : this.simulation.commandFailure() || "That command is unavailable here.", !success);
     if (success) this.pending = null;
@@ -713,21 +720,21 @@ export class GameUI {
     for (const attack of summary.attacks.filter((front) => front.defender === playerId)) {
       const key = `attack:${attack.id}`;
       currentThreats.add(key);
-      rows.push(`<div class="threat-row"><i>⚔</i><span><b>${escapeHtml(summary.nations[attack.attacker - 1]?.name ?? "Unknown nation")}</b><small>Land attack · ${Math.round(attack.troops).toLocaleString()} population</small></span></div>`);
+      rows.push(`<div class="threat-row"><i>⚔</i><span><b>${escapeHtml(summary.nations[attack.attacker - 1]?.name ?? "Unknown nation")}</b><small>Land attack · ${Math.round(attack.troops).toLocaleString()} population</small></span><button class="threat-focus" data-action="focus-threat" data-cell="${attack.frontCell}" title="Focus this attack">⌖</button></div>`);
     }
     for (const fleet of summary.navalExpeditions.filter((expedition) => this.simulation.owner[expedition.targetCell] === playerId && expedition.owner !== playerId)) {
       const key = `fleet:${fleet.id}`;
       currentThreats.add(key);
       const timerTick = fleet.retreating ? fleet.retreatArrivalTick : fleet.arrivalTick;
-      rows.push(`<div class="threat-row"><i>≋</i><span><b>${escapeHtml(summary.nations[fleet.owner - 1]?.name ?? "Unknown nation")}</b><small>Invasion fleet · ${Math.round(fleet.committedPopulation).toLocaleString()} · ${Math.max(0, (timerTick - summary.tick) / 10).toFixed(1)}s</small></span></div>`);
+      rows.push(`<div class="threat-row"><i>≋</i><span><b>${escapeHtml(summary.nations[fleet.owner - 1]?.name ?? "Unknown nation")}</b><small>Invasion fleet · ${Math.round(fleet.committedPopulation).toLocaleString()} · ${Math.max(0, (timerTick - summary.tick) / 10).toFixed(1)}s</small></span><button class="threat-focus" data-action="focus-threat" data-cell="${fleet.targetCell}" title="Focus this fleet">⌖</button></div>`);
     }
     for (const missile of summary.missiles.filter((projectile) => projectile.kind !== "interceptor" && this.simulation.owner[projectile.targetCell] === playerId && projectile.owner !== playerId)) {
       const key = `missile:${missile.id}`;
       currentThreats.add(key);
-      rows.push(`<div class="threat-row danger"><i>△</i><span><b>${escapeHtml(summary.nations[missile.owner - 1]?.name ?? "Unknown nation")}</b><small>${missile.kind.toUpperCase()} missile · ${Math.max(0, (missile.impactTick - summary.tick) / 10).toFixed(1)}s to impact</small></span></div>`);
+      rows.push(`<div class="threat-row danger"><i>△</i><span><b>${escapeHtml(summary.nations[missile.owner - 1]?.name ?? "Unknown nation")}</b><small>${missile.kind.toUpperCase()} missile · ${Math.max(0, (missile.impactTick - summary.tick) / 10).toFixed(1)}s to impact</small></span><button class="threat-focus" data-action="focus-threat" data-cell="${missile.targetCell}" title="Focus this missile">⌖</button></div>`);
     }
     for (const fleet of summary.navalExpeditions.filter((expedition) => expedition.owner === playerId)) {
-      rows.push(`<div class="threat-row outgoing"><i>≋</i><span><b>${fleet.retreating ? "Returning fleet" : "Your invasion fleet"}</b><small>${Math.round(fleet.committedPopulation).toLocaleString()} population · ${Math.max(0, ((fleet.retreating ? fleet.retreatArrivalTick : fleet.arrivalTick) - summary.tick) / 10).toFixed(1)}s</small></span>${fleet.retreating ? "" : `<button data-action="retreat-fleet" data-expedition-id="${fleet.id}">Return</button>`}</div>`);
+      rows.push(`<div class="threat-row outgoing"><i>≋</i><span><b>${fleet.retreating ? "Returning fleet" : "Your invasion fleet"}</b><small>${Math.round(fleet.committedPopulation).toLocaleString()} population · ${Math.max(0, ((fleet.retreating ? fleet.retreatArrivalTick : fleet.arrivalTick) - summary.tick) / 10).toFixed(1)}s</small></span><span class="threat-actions"><button class="threat-focus" data-action="focus-threat" data-cell="${fleet.retreating ? fleet.sourceCell : fleet.targetCell}" title="Focus this fleet">⌖</button>${fleet.retreating ? "" : `<button data-action="retreat-fleet" data-expedition-id="${fleet.id}">Return</button>`}</span></div>`);
     }
     const newThreat = [...currentThreats].some((key) => !this.seenThreats.has(key));
     if (newThreat) this.flashThreat();

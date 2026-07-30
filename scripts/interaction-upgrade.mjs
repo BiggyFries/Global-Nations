@@ -81,12 +81,45 @@ const visualProfile = await page.evaluate(() => {
     packedElevation: globe.performanceProfile().packedElevation,
   };
 });
-if (visualProfile.simulationResolution !== "960x480" || visualProfile.visualResolution !== "1536x768") throw new Error(`World resolution regression: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.simulationResolution !== "960x480" || visualProfile.visualResolution !== "2048x1024") throw new Error(`World resolution regression: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.forestCells !== 0 || visualProfile.visualForestCells !== 0) throw new Error(`Forest biome is still active: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.tundraCells !== 0 || visualProfile.visualTundraCells !== 0) throw new Error(`Tundra biome is still active: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.mountainCells < 1000 || visualProfile.visualMountainCells < 10000) throw new Error(`Mountain coverage is too sparse: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.activeKinds.some((kind) => ![0, 1, 2, 5, 6].includes(kind))) throw new Error(`Unexpected active biome category: ${JSON.stringify(visualProfile)}`);
-if (visualProfile.minZoom > 3.4 || visualProfile.maxZoom < 15.5 || visualProfile.pixelRatio < 0.75 || visualProfile.pixelRatio > 1.25 || !["224x112", "288x144"].includes(visualProfile.globeSegments) || !visualProfile.packedElevation) throw new Error(`Zoom or performance profile regression: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.minZoom > 3.4 || visualProfile.maxZoom < 15.5 || visualProfile.pixelRatio < 0.75 || visualProfile.pixelRatio > 1.25 || !["288x144", "384x192"].includes(visualProfile.globeSegments) || !visualProfile.packedElevation) throw new Error(`Zoom or performance profile regression: ${JSON.stringify(visualProfile)}`);
+
+const neutralCampaignTarget = await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  const world = simulation.world;
+  const around = (cell) => {
+    const x = cell % world.width;
+    const y = Math.floor(cell / world.width);
+    const cells = [y * world.width + ((x - 1 + world.width) % world.width), y * world.width + ((x + 1) % world.width)];
+    if (y > 0) cells.push((y - 1) * world.width + x);
+    if (y < world.height - 1) cells.push((y + 1) * world.width + x);
+    return cells;
+  };
+  globe.focusCell(simulation.nations[0].capital);
+  for (const owned of world.landCells) {
+    if (simulation.owner[owned] !== 1) continue;
+    for (const cell of around(owned)) {
+      if (world.terrain[cell] === 0 || simulation.owner[cell] !== 0) continue;
+      const point = globe.screenPositionForCell(cell);
+      if (point.visible && point.x > 100 && point.x < 960 && point.y > 100 && point.y < 610) return { cell, point };
+    }
+  }
+  throw new Error("No visible neutral land border for continuous campaign");
+});
+await page.mouse.click(neutralCampaignTarget.point.x, neutralCampaignTarget.point.y, { button: "right" });
+await page.waitForTimeout(100);
+if (!(await page.locator('[data-radial-action="attack-all"]').isVisible())) throw new Error("Neutral land does not expose All fronts.");
+await page.click('[data-radial-action="attack-all"]');
+const neutralCampaign = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+const playerNeutralCampaigns = neutralCampaign.attackFronts.filter((front) => front.attacker === 1);
+if (playerNeutralCampaigns.length < 1 || playerNeutralCampaigns.some((front) => !front.continuousCampaign || front.defender !== 0)) {
+  throw new Error(`Neutral continuous campaign failed: ${JSON.stringify(neutralCampaign.attackFronts)}`);
+}
+await page.evaluate(() => window.__globalNations.simulation.command({ type: "stop_attacks" }));
 
 const attackTarget = await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;
@@ -341,6 +374,59 @@ await page.evaluate(() => {
 });
 await page.screenshot({ path: shot("terrain-closeup.png") });
 
+const islandState = await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  const world = simulation.world;
+  const visited = new Uint8Array(world.terrain.length);
+  const around = (cell) => {
+    const x = cell % world.width;
+    const y = Math.floor(cell / world.width);
+    const cells = [y * world.width + ((x - 1 + world.width) % world.width), y * world.width + ((x + 1) % world.width)];
+    if (y > 0) cells.push((y - 1) * world.width + x);
+    if (y < world.height - 1) cells.push((y + 1) * world.width + x);
+    return cells;
+  };
+  let island;
+  for (const start of world.landCells) {
+    if (visited[start]) continue;
+    const component = [start];
+    visited[start] = 1;
+    for (let head = 0; head < component.length; head += 1) {
+      for (const next of around(component[head])) {
+        if (visited[next] || world.terrain[next] === 0) continue;
+        visited[next] = 1;
+        component.push(next);
+      }
+    }
+    if (component.length >= 2 && component.length <= 40) {
+      const y = Math.floor(component[0] / world.width);
+      const latitude = 90 - ((y + 0.5) / world.height) * 180;
+      if (Math.abs(latitude) < 62) {
+        island = component;
+        break;
+      }
+    }
+  }
+  if (!island) throw new Error("No preserved small-island component found");
+  for (const cell of island) simulation.owner[cell] = simulation.playerId;
+  simulation.nations[0].land += island.length;
+  simulation.ownershipRevision += 1;
+  simulation.mapRevision += 1;
+  const focus = island[Math.floor(island.length / 2)];
+  simulation.setSelectedCell(focus);
+  globe.focusCell(focus, 4.6);
+  return { focus, cells: island, size: island.length };
+});
+await page.waitForTimeout(450);
+await page.screenshot({ path: shot("small-island-shader.png") });
+const islandCoverage = await page.evaluate((island) => ({
+  ownedCells: island.cells.filter((cell) => window.__globalNations.simulation.owner[cell] === 1).length,
+  point: window.__globalNations.globe.screenPositionForCell(island.focus),
+}), islandState);
+if (islandCoverage.ownedCells !== islandState.size || Math.abs(islandCoverage.point.x - 640) > 8 || Math.abs(islandCoverage.point.y - 360) > 8) {
+  throw new Error(`Small-island ownership coverage failed: ${JSON.stringify({ islandState, islandCoverage })}`);
+}
+
 if (errors.length) throw new Error(`Browser console errors:\n${errors.join("\n")}`);
 await browser.close();
-console.log(JSON.stringify({ visualProfile, attackTarget, attackLabel, attackState, capturedState, overlaysHidden, overlaysVisible, ownCapitalFocus, waterTarget, waterState, focusCapital, focusState, fleetTarget, fleetLaunch, fleetMidpoint, fleetReturn, fleetLanding, errors }, null, 2));
+console.log(JSON.stringify({ visualProfile, neutralCampaignTarget, neutralCampaign, attackTarget, attackLabel, attackState, capturedState, overlaysHidden, overlaysVisible, ownCapitalFocus, waterTarget, waterState, focusCapital, focusState, fleetTarget, fleetLaunch, fleetMidpoint, fleetReturn, fleetLanding, islandState, islandCoverage, errors }, null, 2));
