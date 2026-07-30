@@ -83,11 +83,58 @@ const visualProfile = await page.evaluate(() => {
   };
 });
 if (visualProfile.simulationResolution !== "960x480" || visualProfile.visualResolution !== "2048x1024") throw new Error(`World resolution regression: ${JSON.stringify(visualProfile)}`);
-if (visualProfile.forestCells < 1000 || visualProfile.visualForestCells < 10000) throw new Error(`Forest coverage is too sparse: ${JSON.stringify(visualProfile)}`);
-if (visualProfile.tundraCells < 500 || visualProfile.visualTundraCells < 5000) throw new Error(`Tundra coverage is too sparse: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.forestCells !== 0 || visualProfile.visualForestCells !== 0) throw new Error(`Forest must be fully replaced by Grassland: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.tundraCells !== 0 || visualProfile.visualTundraCells !== 0) throw new Error(`Tundra must be fully replaced by Snow: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.mountainCells < 1000 || visualProfile.visualMountainCells < 10000) throw new Error(`Mountain coverage is too sparse: ${JSON.stringify(visualProfile)}`);
-if (visualProfile.activeKinds.some((kind) => ![0, 1, 2, 3, 4, 5, 6].includes(kind))) throw new Error(`Unexpected active biome category: ${JSON.stringify(visualProfile)}`);
+if (JSON.stringify(visualProfile.activeKinds) !== JSON.stringify([0, 1, 2, 5, 6])) throw new Error(`Unexpected active terrain categories: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.minZoom > 3.4 || visualProfile.maxZoom < 15.5 || visualProfile.pixelRatio < 1 || visualProfile.pixelRatio > 1.75 || !["384x192", "512x256"].includes(visualProfile.globeSegments) || visualProfile.ownershipTexture !== "1920x960" || !visualProfile.packedElevation) throw new Error(`Zoom or performance profile regression: ${JSON.stringify(visualProfile)}`);
+
+const geographyAndHud = await page.evaluate(() => {
+  const state = JSON.parse(window.render_game_to_text());
+  return {
+    rivers: state.majorRivers,
+    lakes: state.majorLakes,
+    terrain: state.terrainTypes,
+    graphics: state.graphics,
+  };
+});
+if (geographyAndHud.rivers.connectedToWaterCount !== geographyAndHud.rivers.count || geographyAndHud.lakes.count < 10) {
+  throw new Error(`Water geography is incomplete: ${JSON.stringify(geographyAndHud)}`);
+}
+if (geographyAndHud.terrain.forest !== 0 || geographyAndHud.terrain.tundra !== 0 || geographyAndHud.graphics.simulatedSun !== false || geographyAndHud.graphics.globeIllumination !== "uniform") {
+  throw new Error(`Terrain removal or equal illumination failed: ${JSON.stringify(geographyAndHud)}`);
+}
+await page.hover("#hud-population-resource");
+if (!(await page.locator("#population-tooltip").textContent())?.includes("From land") || !(await page.locator("#population-tooltip").textContent())?.includes("From cities")) {
+  throw new Error("Population hover breakdown is incomplete.");
+}
+await page.hover("#hud-treasury-resource");
+const treasuryHover = await page.locator("#treasury-tooltip").textContent();
+if (!treasuryHover?.includes("Population taxes") || !treasuryHover.includes("Trade") || !treasuryHover.includes("Warship piracy")) {
+  throw new Error(`Treasury hover breakdown is incomplete: ${treasuryHover}`);
+}
+
+const alliedTarget = await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  const ally = simulation.nations.find((nation) => nation.kind === "ai" && nation.alive);
+  if (!ally) throw new Error("No AI nation for alliance test");
+  simulation.command({ type: "diplomacy", nationId: ally.id, action: "alliance" });
+  simulation.setSelectedCell(ally.capital);
+  globe.focusCell(ally.capital, 5.8);
+  window.advanceTime(100);
+  return { id: ally.id, cell: ally.capital, point: globe.screenPositionForCell(ally.capital) };
+});
+await page.waitForTimeout(150);
+const foreignInspector = await page.locator("#inspector").textContent();
+if (!foreignInspector?.includes("Population") || !foreignInspector.includes("Treasury") || !foreignInspector.includes("Allied nation")) {
+  throw new Error(`Foreign nation inspector is incomplete: ${foreignInspector}`);
+}
+if (!(await page.locator(".alliance-heart").isVisible())) throw new Error("Allied territory label is missing its heart icon.");
+await page.mouse.click(alliedTarget.point.x, alliedTarget.point.y, { button: "right" });
+await page.waitForTimeout(100);
+if (await page.locator('[data-radial-action="attack"]').count()) throw new Error("Allied territory still exposes Attack.");
+if (!(await page.locator('[data-radial-action="betray"]').isVisible())) throw new Error("Allied territory does not expose the required break-alliance action.");
+await page.click('[data-radial-action="betray"]');
 
 const neutralCampaignTarget = await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;
@@ -329,10 +376,12 @@ const fleetTarget = await page.evaluate(() => {
   simulation.owner[selected.target] = 0;
   simulation.command({ type: "dev_resources" });
   simulation.setSelectedCell(selected.source);
-  globe.focusCell(selected.source);
+  globe.focusCell(selected.target);
   selected.point = globe.screenPositionForCell(selected.target);
   return selected;
 });
+await page.waitForTimeout(220);
+fleetTarget.point = await page.evaluate((cell) => window.__globalNations.globe.screenPositionForCell(cell), fleetTarget.target);
 await page.locator("#attack-population").fill("1");
 await page.click('[data-action="fleet"]');
 await page.mouse.click(fleetTarget.point.x, fleetTarget.point.y, { button: "right" });

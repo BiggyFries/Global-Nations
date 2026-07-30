@@ -326,10 +326,12 @@ export class RoomSimulation {
   }
 
   canAttackByLand(ownerId: number, targetCell: number): boolean {
+    const targetOwner = targetCell >= 0 && targetCell < this.owner.length ? this.owner[targetCell] : 0;
     return targetCell >= 0
       && targetCell < this.owner.length
       && isPlayableLand(targetCell, this.world)
       && this.owner[targetCell] !== ownerId
+      && !this.areAllied(ownerId, targetOwner)
       && this.resolveLandFrontTarget(ownerId, targetCell) >= 0;
   }
 
@@ -528,11 +530,9 @@ export class RoomSimulation {
       const levels = this.buildingLevels(nation.id);
       const hasGardens = this.hasCompletedWonder("gardens", nation.id);
       const hasArchive = this.hasCompletedWonder("archive", nation.id);
-      const hasExchange = this.hasCompletedWonder("exchange", nation.id);
       // Capacity scales sublinearly with territory, so compact nations remain viable
       // while very large nations cannot turn every new cell into linear manpower.
-      nation.maxPopulation = Math.max(3000, 7200 + Math.pow(Math.max(1, nation.land), 0.68) * 600 + levels.city * 4500);
-      if (hasGardens) nation.maxPopulation *= 1.15;
+      nation.maxPopulation = this.populationBreakdown(nation.id).total;
       const populationRatio = Math.min(1, nation.population / Math.max(1, nation.maxPopulation));
       const publicHealth = this.hasTech(nation, "Public Health") ? 1.25 : 1;
       const growth = (18 + Math.pow(Math.max(1, nation.population), 0.72) * 0.13)
@@ -541,10 +541,9 @@ export class RoomSimulation {
         * (hasGardens ? 1.15 : 1)
         * publicHealth;
       if (nation.population < nation.maxPopulation) nation.population = Math.min(nation.maxPopulation, nation.population + growth);
-      const tradeBonus = 1 + nation.tradePartners.length * 0.06;
       const eraIndex = ERA_ORDER.indexOf(nation.era);
-      const treasuryEraScale = [1, 1.08, 1.18, 1.3, 1.45][eraIndex];
-      nation.money += (15 + nation.land * 0.22 + nation.population * 0.00072 + levels.market * 7 + levels.port * 1.5) * tradeBonus * treasuryEraScale * (hasExchange ? 1.2 : 1);
+      const treasury = this.treasuryBreakdown(nation.id);
+      nation.money += treasury.totalPerSecond;
       if (nation.kind !== "tribe") {
         const researchEraScale = [1, 1.45, 1.7, 2.05, 2.5][eraIndex];
         const researchGain = (1.05 + levels.university * 2.15 + nation.population * 0.000075) * researchEraScale * (hasArchive ? 1.2 : 1);
@@ -569,6 +568,47 @@ export class RoomSimulation {
     return result;
   }
 
+  populationBreakdown(ownerId: number): { base: number; land: number; cities: number; total: number } {
+    const nation = this.nation(ownerId);
+    if (!nation) return { base: 0, land: 0, cities: 0, total: 0 };
+    const multiplier = this.hasCompletedWonder("gardens", ownerId) ? 1.15 : 1;
+    const levels = this.buildingLevels(ownerId);
+    const base = 7200 * multiplier;
+    const land = Math.pow(Math.max(1, nation.land), 0.68) * 600 * multiplier;
+    const cities = levels.city * 4500 * multiplier;
+    return { base, land, cities, total: Math.max(3000, base + land + cities) };
+  }
+
+  treasuryBreakdown(ownerId: number): {
+    populationTaxes: number;
+    landAndMarkets: number;
+    trading: number;
+    piracyEstimate: number;
+    totalPerSecond: number;
+  } {
+    const nation = this.nation(ownerId);
+    if (!nation) return { populationTaxes: 0, landAndMarkets: 0, trading: 0, piracyEstimate: 0, totalPerSecond: 0 };
+    const levels = this.buildingLevels(ownerId);
+    const eraIndex = ERA_ORDER.indexOf(nation.era);
+    const scale = [1, 1.08, 1.18, 1.3, 1.45][eraIndex] * (this.hasCompletedWonder("exchange", ownerId) ? 1.2 : 1);
+    const populationBase = nation.population * 0.00072;
+    const landAndMarketBase = 15 + nation.land * 0.22 + levels.market * 7;
+    const portBase = levels.port * 1.5;
+    const tradeBonus = 1 + nation.tradePartners.length * 0.06;
+    const totalPerSecond = (populationBase + landAndMarketBase + portBase) * tradeBonus * scale;
+    const populationTaxes = populationBase * scale;
+    const landAndMarkets = landAndMarketBase * scale;
+    const trading = Math.max(0, totalPerSecond - populationTaxes - landAndMarkets);
+    const activeWarships = this.warships.filter((ship) => ship.owner === ownerId && ship.active).length;
+    const hostileCargo = this.tradeShips
+      .filter((ship) => ship.active && !this.isFriendly(ownerId, ship.owner))
+      .reduce((total, ship) => total + ship.cargo, 0);
+    const piracyEstimate = activeWarships
+      ? Math.max(activeWarships * (2 + eraIndex * 0.6), Math.min(hostileCargo / 25, activeWarships * 35))
+      : 0;
+    return { populationTaxes, landAndMarkets, trading, piracyEstimate, totalPerSecond };
+  }
+
   private hasCompletedWonder(type: BuildingType, owner?: number): boolean {
     return this.buildings.some((building) => building.type === type && building.wonder && building.state === "completed" && (owner === undefined || building.owner === owner));
   }
@@ -578,6 +618,7 @@ export class RoomSimulation {
     const defenderId = this.owner[targetCell];
     if (!attacker || !attacker.alive) return this.fail("Your nation cannot issue orders right now.");
     if (defenderId === attackerId) return this.fail("That territory already belongs to your nation.");
+    if (this.areAllied(attackerId, defenderId)) return this.fail("Break the alliance before attacking this nation.");
     if (!isPlayableLand(targetCell, this.world)) return this.fail("Water cannot be claimed. Use a fleet to cross or travel along a river.");
     const frontCell = this.resolveLandFrontTarget(attackerId, targetCell);
     if (frontCell < 0) return this.fail("No connected land route reaches that territory. Target a coast with Fleet instead.");
@@ -607,6 +648,7 @@ export class RoomSimulation {
     const defenderId = this.owner[clickedCell];
     if (!attacker?.alive) return this.fail("Your nation cannot issue orders right now.");
     if (defenderId === attackerId) return this.fail("That territory already belongs to your nation.");
+    if (this.areAllied(attackerId, defenderId)) return this.fail("Break the alliance before opening attack fronts.");
     if (!isPlayableLand(clickedCell, this.world)) return this.fail("All-front campaigns require connected land.");
     const borderCells = this.connectedCampaignBorderCells(attackerId, clickedCell);
     if (!borderCells.length) return this.fail("Your nation does not share a connected land border with that target.");
@@ -728,36 +770,56 @@ export class RoomSimulation {
     const targetRiverIds = adjacentRiverIds(targetCell, this.world);
     if (!targetRiverIds.length || !this.world.rivers?.length) return undefined;
     let best: { sourceCell: number; routeCells: number[]; riverName: string; distance: number } | undefined;
-    for (const riverId of targetRiverIds) {
-      const river = this.world.rivers.find((candidate) => candidate.id === riverId);
-      if (!river?.cells.length) continue;
-      const indexByCell = new Map(river.cells.map((cell, index) => [cell, index]));
+    const ownedRiverbankMap = new Map<number, Set<number>>();
+    for (const river of this.world.rivers) {
+      for (const channelCell of river.cells) for (const bankCell of neighbors(channelCell, this.world)) {
+        if (bankCell === targetCell || this.owner[bankCell] !== ownerId || !isPlayableLand(bankCell, this.world)) continue;
+        const ids = ownedRiverbankMap.get(bankCell) ?? new Set<number>();
+        ids.add(river.id);
+        ownedRiverbankMap.set(bankCell, ids);
+      }
+    }
+    const ownedRiverbanks = [...ownedRiverbankMap].map(([cell, riverIds]) => ({ cell, riverIds: [...riverIds] }));
+    for (const targetRiverId of targetRiverIds) {
+      const targetRiver = this.world.rivers.find((candidate) => candidate.id === targetRiverId);
+      if (!targetRiver?.cells.length) continue;
+      const targetIndexByCell = new Map(targetRiver.cells.map((cell, index) => [cell, index]));
       const targetIndices = neighbors(targetCell, this.world)
-        // At river intersections riverMask belongs to the first rasterized
-        // waterway. Membership in this ordered route is the reliable source.
-        .filter((cell) => indexByCell.has(cell))
-        .map((cell) => indexByCell.get(cell))
+        .filter((cell) => targetIndexByCell.has(cell))
+        .map((cell) => targetIndexByCell.get(cell))
         .filter((index): index is number => index !== undefined);
       if (!targetIndices.length) continue;
-      for (const sourceCell of this.world.landCells) {
-        if (sourceCell === targetCell || this.owner[sourceCell] !== ownerId) continue;
-        const sourceIndices = neighbors(sourceCell, this.world)
-          .filter((cell) => indexByCell.has(cell))
-          .map((cell) => indexByCell.get(cell))
-          .filter((index): index is number => index !== undefined);
-        for (const sourceIndex of sourceIndices) {
-          for (const targetIndex of targetIndices) {
-            const start = Math.min(sourceIndex, targetIndex);
-            const end = Math.max(sourceIndex, targetIndex);
-            const channel = sourceIndex <= targetIndex
-              ? river.cells.slice(start, end + 1)
-              : river.cells.slice(start, end + 1).reverse();
-            const routeCells = [sourceCell, ...channel, targetCell];
+      for (const source of ownedRiverbanks) {
+        for (const sourceRiverId of source.riverIds) {
+          const sourceRiver = this.world.rivers.find((candidate) => candidate.id === sourceRiverId);
+          if (!sourceRiver?.cells.length) continue;
+          const sourceIndexByCell = new Map(sourceRiver.cells.map((cell, index) => [cell, index]));
+          const sourceIndices = neighbors(source.cell, this.world)
+            .filter((cell) => sourceIndexByCell.has(cell))
+            .map((cell) => sourceIndexByCell.get(cell))
+            .filter((index): index is number => index !== undefined);
+          for (const sourceIndex of sourceIndices) for (const targetIndex of targetIndices) {
+            let channel: number[];
+            let riverName: string;
+            if (sourceRiver.id === targetRiver.id) {
+              const start = Math.min(sourceIndex, targetIndex);
+              const end = Math.max(sourceIndex, targetIndex);
+              channel = sourceIndex <= targetIndex
+                ? sourceRiver.cells.slice(start, end + 1)
+                : sourceRiver.cells.slice(start, end + 1).reverse();
+              riverName = sourceRiver.name;
+            } else {
+              const sourceToMouth = sourceRiver.cells.slice(sourceIndex);
+              const mouthToTarget = targetRiver.cells.slice(targetIndex).reverse();
+              channel = [...sourceToMouth, ...mouthToTarget];
+              riverName = `${sourceRiver.name}–${targetRiver.name} waterway`;
+            }
+            const routeCells = [source.cell, ...channel, targetCell];
             let distance = 0;
             for (let index = 1; index < routeCells.length; index += 1) {
               distance += haversineKm(routeCells[index - 1], routeCells[index], this.world);
             }
-            if (!best || distance < best.distance) best = { sourceCell, routeCells, riverName: river.name, distance };
+            if (!best || distance < best.distance) best = { sourceCell: source.cell, routeCells, riverName, distance };
           }
         }
       }
@@ -766,8 +828,10 @@ export class RoomSimulation {
   }
 
   canLaunchRiverFleet(ownerId: number, targetCell: number): boolean {
+    const targetOwner = targetCell >= 0 && targetCell < this.owner.length ? this.owner[targetCell] : 0;
     return ownerId > 0
       && this.owner[targetCell] !== ownerId
+      && !this.areAllied(ownerId, targetOwner)
       && isPlayableLand(targetCell, this.world)
       && Boolean(this.riverFleetRoute(ownerId, targetCell));
   }
@@ -777,6 +841,7 @@ export class RoomSimulation {
     if (!nation?.alive) return this.fail("Your nation cannot launch a fleet right now.");
     if (!isPlayableLand(targetCell, this.world)) return this.fail("Fleets target land on the far bank, not the water channel itself.");
     if (this.owner[targetCell] === ownerId) return this.fail("That coast already belongs to your nation.");
+    if (this.areAllied(ownerId, this.owner[targetCell])) return this.fail("Break the alliance before sending a fleet against this nation.");
     const riverRoute = this.riverFleetRoute(ownerId, targetCell);
     const coastalTarget = this.isCoastalLand(targetCell);
     if (!coastalTarget && !riverRoute) {
@@ -811,7 +876,7 @@ export class RoomSimulation {
       routeKind = "ocean";
     }
     const rangeByEra = [5000, 8500, 13000, 21000, 21000][ERA_ORDER.indexOf(nation.era)];
-    if (distance > rangeByEra) {
+    if (routeKind !== "river" && distance > rangeByEra) {
       if (ownerId === this.playerId) this.addEvent("warn", `That route is beyond the ${Math.round(rangeByEra).toLocaleString()} km fleet range.`);
       return this.fail(`That route is beyond the ${Math.round(rangeByEra).toLocaleString()} km fleet range.`);
     }
@@ -884,6 +949,11 @@ export class RoomSimulation {
         attacker.population += expedition.committedPopulation;
         continue;
       }
+      if (this.areAllied(attacker.id, defenderId)) {
+        attacker.population += expedition.committedPopulation;
+        this.addEvent("good", `${attacker.name}'s fleet returned because the destination is now allied.`);
+        continue;
+      }
       const defender = this.nation(defenderId);
       const terrain = TERRAIN_INFO[this.world.terrain[expedition.targetCell] as TerrainKind];
       const attackTech = 1 + ERA_ORDER.indexOf(attacker.era) * 0.14 + (attacker.generalLevel - 1) * 0.025;
@@ -913,7 +983,7 @@ export class RoomSimulation {
   private updateAttacks(): void {
     for (const attack of this.attacks) {
       if (!attack.active) continue;
-      if ((this.tick + attack.id) % 2 !== 0) continue;
+      if ((this.tick - attack.startedTick) % 5 !== 0) continue;
       const attacker = this.nation(attack.attacker);
       const defender = this.nation(attack.defender);
       if (!attacker?.alive || (attack.defender > 0 && !defender?.alive)) {
@@ -1043,7 +1113,7 @@ export class RoomSimulation {
     if (this.falloutUntil[cell] > this.tick) return this.fail("Construction is blocked by fallout.");
     if (this.buildings.some((building) => building.cell === cell && building.integrity > 0)) return this.fail("That territory already contains a structure.");
     if (ERA_ORDER.indexOf(nation.era) < ERA_ORDER.indexOf(definition.era)) return this.fail(`${definition.name} unlocks in the ${definition.era} Era.`);
-    if (definition.coastal && !neighbors(cell, this.world).some((next) => this.world.terrain[next] === TerrainKind.Ocean)) return this.fail(`${definition.name} must be placed on coastal land.`);
+    if (definition.coastal && !this.isCoastalLand(cell) && !this.isRiverbank(cell)) return this.fail(`${definition.name} must be placed on coastal or riverbank land.`);
     if (type === "silo" && !this.hasTech(nation, "Strategic Rocketry")) return this.fail("Research Strategic Rocketry first.");
     if (type === "sam" && !this.hasTech(nation, "Integrated Air Defense")) return this.fail("Research Integrated Air Defense first.");
     if (type === "mars" && !this.hasTech(nation, "Mars Habitation")) return this.fail("Research Mars Habitation first.");
@@ -1179,6 +1249,10 @@ export class RoomSimulation {
     return ownerId === otherId || Boolean(nation?.allies.includes(otherId)) || Boolean(nation?.tradePartners.includes(otherId));
   }
 
+  private areAllied(ownerId: number, otherId: number): boolean {
+    return otherId > 0 && Boolean(this.nation(ownerId)?.allies.includes(otherId));
+  }
+
   private updateWarships(): void {
     for (const warship of this.warships) {
       if (!warship.active) continue;
@@ -1217,12 +1291,10 @@ export class RoomSimulation {
         warship.state = "engaging";
         warship.targetType = "transport";
         warship.targetId = target.id;
-        target.committedPopulation = Math.max(0, target.committedPopulation - (140 + ERA_ORDER.indexOf(owner.era) * 35));
-        if (target.committedPopulation <= 0) {
-          target.active = false;
-          target.resolved = true;
-          this.addEvent("danger", `${owner.name}'s Warship sank ${this.nation(target.owner)?.name ?? "a hostile"} invasion fleet.`);
-        }
+        target.committedPopulation = 0;
+        target.active = false;
+        target.resolved = true;
+        this.addEvent("danger", `${owner.name}'s Warship shot down ${this.nation(target.owner)?.name ?? "a hostile"} transport fleet before it reached land.`);
       } else if (hostileWarships.length) {
         const target = hostileWarships[0];
         const targetOwner = this.nation(target.owner);
@@ -1330,6 +1402,7 @@ export class RoomSimulation {
     const nation = this.nation(ownerId);
     const targetOwner = this.owner[targetCell];
     if (!nation || targetOwner === ownerId || !isPlayableLand(targetCell, this.world)) return false;
+    if (this.areAllied(ownerId, targetOwner)) return this.fail("Break the alliance before targeting this nation.");
     const silo = this.buildings.find((building) => building.owner === ownerId && building.type === "silo" && building.state === "completed" && building.cooldownUntil <= this.tick);
     if (!silo || ERA_ORDER.indexOf(nation.era) < ERA_ORDER.indexOf("Modern")) return false;
     const costs = { atomic: 6000, hydrogen: 12000, mirv: 21000 } as const;
@@ -1516,6 +1589,7 @@ export class RoomSimulation {
     if (action === "alliance") {
       if (!a.allies.includes(b.id)) a.allies.push(b.id);
       if (!b.allies.includes(a.id)) b.allies.push(a.id);
+      this.ceaseHostilities(a.id, b.id);
       this.addEvent("good", `${a.name} and ${b.name} formed an alliance.`);
       if (ownerId !== this.playerId && otherId === this.playerId) {
         this.addEvent("good", `${a.name} requested an alliance.`, "alliance");
@@ -1532,6 +1606,29 @@ export class RoomSimulation {
       this.addEvent("warn", `${a.name} ended its agreements with ${b.name}.`);
     }
     return true;
+  }
+
+  private ceaseHostilities(aId: number, bId: number): void {
+    for (const attack of this.attacks) {
+      if (!attack.active) continue;
+      if ((attack.attacker === aId && attack.defender === bId) || (attack.attacker === bId && attack.defender === aId)) {
+        this.finishAttack(attack);
+      }
+    }
+    for (const fleet of this.navalExpeditions) {
+      if (!fleet.active || fleet.resolved) continue;
+      const targetOwner = this.owner[fleet.targetCell];
+      if (!((fleet.owner === aId && targetOwner === bId) || (fleet.owner === bId && targetOwner === aId))) continue;
+      fleet.active = false;
+      fleet.resolved = true;
+      const owner = this.nation(fleet.owner);
+      if (owner?.alive) owner.population += fleet.committedPopulation;
+    }
+    for (const missile of this.missiles) {
+      if (missile.resolved || missile.kind === "interceptor") continue;
+      const targetOwner = this.owner[missile.targetCell];
+      if ((missile.owner === aId && targetOwner === bId) || (missile.owner === bId && targetOwner === aId)) missile.resolved = true;
+    }
   }
 
   private updateAI(): void {

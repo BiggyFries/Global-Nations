@@ -113,8 +113,8 @@ export class GameUI {
         <header class="topbar glass-panel">
           <div class="mini-brand">GN</div>
           <button class="nation-chip" data-action="focus-self" title="Focus your Capital"><span id="hud-emblem">✦</span><div><strong id="hud-name">Nation</strong><small id="hud-era">Ancient Era</small></div></button>
-          <div class="resource"><small>Population</small><strong id="hud-pop">0</strong><span id="hud-cap">/ 0</span></div>
-          <div class="resource"><small>Treasury</small><strong id="hud-money">0</strong><span>¤</span></div>
+          <div class="resource" id="hud-population-resource" tabindex="0"><small>Population</small><strong id="hud-pop">0</strong><span id="hud-cap">/ 0</span><div class="resource-tooltip" id="population-tooltip"></div></div>
+          <div class="resource" id="hud-treasury-resource" tabindex="0"><small>Treasury</small><strong id="hud-money">0</strong><span>¤</span><div class="resource-tooltip" id="treasury-tooltip"></div></div>
           <div class="resource"><small>Research</small><strong id="hud-research">0</strong><span>RP</span></div>
           <div class="resource"><small>Land</small><strong id="hud-land">0%</strong><span>of Earth</span></div>
           <div class="time-controls"><button data-speed="0" title="Pause">Ⅱ</button><button data-speed="1" class="active">1×</button><button data-speed="2">2×</button><button data-speed="4">4×</button></div>
@@ -515,15 +515,17 @@ export class GameUI {
     const riverBankName = this.world.rivers?.find((river) => river.id === riverIds[0])?.name;
     const buttons: string[] = [];
     if (ownerId !== this.simulation.playerId) {
-      buttons.push(`<button data-radial-action="attack" data-cell="${cell}" data-nation="${ownerId}"><b>⚔</b><span>Attack</span></button>`);
-      buttons.push(`<button data-radial-action="attack-all" data-cell="${cell}" data-nation="${ownerId}"><b>✣</b><span>All fronts</span></button>`);
-      if (coastal || riverbank) buttons.push(`<button data-radial-action="fleet" data-cell="${cell}" data-nation="${ownerId}"><b>≋</b><span>${riverbank ? "River fleet" : "Fleet"}</span></button>`);
+      const allied = Boolean(owner && player?.allies.includes(owner.id));
+      if (!allied) {
+        buttons.push(`<button data-radial-action="attack" data-cell="${cell}" data-nation="${ownerId}"><b>⚔</b><span>Attack</span></button>`);
+        buttons.push(`<button data-radial-action="attack-all" data-cell="${cell}" data-nation="${ownerId}"><b>✣</b><span>All fronts</span></button>`);
+        if (coastal || riverbank) buttons.push(`<button data-radial-action="fleet" data-cell="${cell}" data-nation="${ownerId}"><b>≋</b><span>${riverbank ? "River fleet" : "Fleet"}</span></button>`);
+      }
       if (owner && owner.kind !== "tribe") {
-        const allied = Boolean(player?.allies.includes(owner.id));
         buttons.push(`<button data-radial-action="${allied ? "betray" : "ally"}" data-cell="${cell}" data-nation="${owner.id}"><b>${allied ? "⚡" : "◇"}</b><span>${allied ? "Betray" : "Ally"}</span></button>`);
         buttons.push(`<button data-radial-action="trade" data-cell="${cell}" data-nation="${owner.id}"><b>¤</b><span>Trade</span></button>`);
       }
-      if (this.pending?.type === "missile") buttons.push(`<button class="danger" data-radial-action="missile" data-cell="${cell}" data-nation="${ownerId}"><b>△</b><span>${this.pending.missile.toUpperCase()}</span></button>`);
+      if (!allied && this.pending?.type === "missile") buttons.push(`<button class="danger" data-radial-action="missile" data-cell="${cell}" data-nation="${ownerId}"><b>△</b><span>${this.pending.missile.toUpperCase()}</span></button>`);
     } else {
       const building = this.simulation.buildings.find((item) => item.cell === cell && item.owner === player?.id && item.integrity > 0);
       const port = building?.type === "port" && building.state === "completed" ? building : undefined;
@@ -704,6 +706,12 @@ export class GameUI {
       this.text("hud-money", compact(player.money));
       this.text("hud-research", compact(player.research));
       this.text("hud-land", `${((player.land / Math.max(1, this.world.landCells.length)) * 100).toFixed(1)}%`);
+      const population = this.simulation.populationBreakdown(player.id);
+      const treasury = this.simulation.treasuryBreakdown(player.id);
+      const populationTooltip = this.root.querySelector<HTMLElement>("#population-tooltip");
+      if (populationTooltip) populationTooltip.innerHTML = `<strong>Population capacity</strong><span>Base nation <b>${compact(population.base)}</b></span><span>From land <b>${compact(population.land)}</b></span><span>From cities <b>${compact(population.cities)}</b></span><em>Total capacity ${compact(population.total)}</em>`;
+      const treasuryTooltip = this.root.querySelector<HTMLElement>("#treasury-tooltip");
+      if (treasuryTooltip) treasuryTooltip.innerHTML = `<strong>Treasury income / second</strong><span>Population taxes <b>${treasury.populationTaxes.toFixed(1)} ¤</b></span><span>Land & markets <b>${treasury.landAndMarkets.toFixed(1)} ¤</b></span><span>Trade <b>${treasury.trading.toFixed(1)} ¤</b></span><span>Warship piracy, est. <b>${treasury.piracyEstimate.toFixed(1)} ¤</b></span><em>Passive total ${treasury.totalPerSecond.toFixed(1)} ¤/s</em>`;
     }
     const spawn = this.root.querySelector<HTMLElement>("#spawn-banner")!;
     spawn.classList.toggle("hidden", summary.mode !== "spawn");
@@ -740,7 +748,8 @@ export class GameUI {
       .filter((attack) => attack.attacker === summary.playerId || attack.id === this.selectedAttackId)
       .map((attack) => `${attack.id}:${attack.active}:${Boolean(attack.countered)}`)
       .join("|");
-    return `${cell}:${this.simulation.owner[cell] ?? 0}:${buildings}:${encirclement?.key ?? ""}:${encirclement?.state ?? ""}:${this.simulation.falloutUntil[cell] > summary.tick}:${attackIds}:${this.selectedAttackId}`;
+    const owner = summary.nations[(this.simulation.owner[cell] ?? 0) - 1];
+    return `${cell}:${this.simulation.owner[cell] ?? 0}:${owner ? `${Math.floor(owner.population / 100)}:${Math.floor(owner.money / 100)}:${owner.allies.includes(summary.playerId)}` : ""}:${buildings}:${encirclement?.key ?? ""}:${encirclement?.state ?? ""}:${this.simulation.falloutUntil[cell] > summary.tick}:${attackIds}:${this.selectedAttackId}`;
   }
 
   private syncInspectorValues(summary: GameSummary): void {
@@ -771,7 +780,8 @@ export class GameUI {
     const fallout = this.simulation.falloutUntil[cell] > summary.tick;
     const selectedIncoming = summary.attacks.find((attack) => attack.id === this.selectedAttackId && attack.defender === summary.playerId);
     inspector.innerHTML = `<div class="inspector-heading"><span class="owner-dot" style="--owner:${owner?.color ?? "#6c8090"}"></span><div><p class="eyebrow">${fallout ? "Fallout zone" : river ? `${escapeHtml(river)} River` : terrain.name}</p><h3>${river ? "Navigable waterway" : owner ? escapeHtml(owner.name) : "Unclaimed territory"}</h3></div></div>
-      <div class="inspector-stats"><span><small>Attack loss</small><b>${river ? "—" : `${terrain.attackLoss}×`}</b></span><span><small>Era</small><b>${owner?.era ?? "—"}</b></span><span><small>Land</small><b>${owner ? owner.land : "—"}</b></span></div>
+      <div class="inspector-stats"><span><small>Attack loss</small><b>${river ? "—" : `${terrain.attackLoss}×`}</b></span><span><small>Era</small><b>${owner?.era ?? "—"}</b></span><span><small>Land</small><b>${owner ? owner.land : "—"}</b></span><span><small>Population</small><b>${owner ? compact(owner.population) : "—"}</b></span><span><small>Treasury</small><b>${owner ? `${compact(owner.money)} ¤` : "—"}</b></span></div>
+      ${owner?.allies.includes(summary.playerId) ? `<div class="status allied">♥ Allied nation · break the alliance before attacking</div>` : ""}
       ${owner?.kind === "tribe" ? `<div class="status tribal">Tribal territory · early-era AI</div>` : ""}
       ${encirclement ? `<div class="status ${encirclement.state}">${encirclement.state === "active" ? "ENCIRCLED · DEFENSE 10%" : `Supply failing · ${Math.max(0, (encirclement.activationTick - summary.tick) / 10).toFixed(1)}s`}</div>` : ""}
       ${fallout ? `<div class="status fallout">Claimable at 20× losses · clears in ${Math.ceil((this.simulation.falloutUntil[cell] - summary.tick) / 10)}s</div>` : ""}

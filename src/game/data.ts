@@ -4,10 +4,12 @@ import { TerrainKind } from "./types";
 export const TERRAIN_INFO: Record<TerrainKind, { name: string; color: string; attackLoss: number; capacity: number }> = {
   [TerrainKind.Ocean]: { name: "Ocean", color: "#052d4a", attackLoss: 1, capacity: 0 },
   [TerrainKind.Open]: { name: "Grassland", color: "#82a95b", attackLoss: 1, capacity: 10 },
-  [TerrainKind.Desert]: { name: "Desert", color: "#d8bb56", attackLoss: 1.25, capacity: 5 },
-  [TerrainKind.Forest]: { name: "Forest", color: "#36754a", attackLoss: 1.5, capacity: 8 },
-  [TerrainKind.Tundra]: { name: "Tundra", color: "#789683", attackLoss: 1.35, capacity: 4 },
-  [TerrainKind.Mountain]: { name: "Mountain", color: "#756a50", attackLoss: 2, capacity: 3 },
+  [TerrainKind.Desert]: { name: "Desert", color: "#d8bb56", attackLoss: 1.5, capacity: 5 },
+  // Reserved values keep old saves readable. New worlds normalize these legacy
+  // classes to Grassland and Snow and never expose them as active terrain.
+  [TerrainKind.Forest]: { name: "Grassland", color: "#82a95b", attackLoss: 1, capacity: 10 },
+  [TerrainKind.Tundra]: { name: "Snow / Ice", color: "#e7f1f2", attackLoss: 5, capacity: 1 },
+  [TerrainKind.Mountain]: { name: "Mountain", color: "#756a50", attackLoss: 2.5, capacity: 3 },
   [TerrainKind.Snow]: { name: "Snow / Ice", color: "#e7f1f2", attackLoss: 5, capacity: 1 },
 };
 
@@ -93,13 +95,13 @@ export interface BuildingDefinition {
 
 export const BUILDINGS: Record<BuildingType, BuildingDefinition> = {
   capital: { type: "capital", name: "Capital", icon: "♜", cost: 0, buildSeconds: 0, era: "Ancient", limit: 1, description: "The physical heart and founding point of a nation." },
-  city: { type: "city", name: "City", icon: "◆", cost: 650, buildSeconds: 45, era: "Ancient", limit: 50, description: "Raises population capacity and growth." },
-  fortress: { type: "fortress", name: "Fortress", icon: "⬟", cost: 900, buildSeconds: 60, era: "Medieval", limit: 50, description: "Adds strong local defense." },
-  port: { type: "port", name: "Port", icon: "⚓", cost: 800, buildSeconds: 60, era: "Medieval", limit: 50, coastal: true, description: "Creates trade and supplies coastal pockets." },
-  university: { type: "university", name: "University", icon: "▥", cost: 1200, buildSeconds: 75, era: "Industrial", limit: 50, description: "Increases research output." },
-  market: { type: "market", name: "Market", icon: "◇", cost: 700, buildSeconds: 40, era: "Industrial", limit: 50, description: "Improves tax and trade income." },
-  silo: { type: "silo", name: "Missile Silo", icon: "▲", cost: 4200, buildSeconds: 120, era: "Modern", limit: 50, description: "Launches expensive strategic missiles." },
-  sam: { type: "sam", name: "SAM Battery", icon: "⌁", cost: 2600, buildSeconds: 90, era: "Modern", limit: 50, description: "Automatically intercepts incoming missiles." },
+  city: { type: "city", name: "City", icon: "◆", cost: 650, buildSeconds: 45, era: "Ancient", limit: 5, description: "Raises population capacity and growth." },
+  fortress: { type: "fortress", name: "Fortress", icon: "⬟", cost: 900, buildSeconds: 60, era: "Medieval", limit: 5, description: "Adds strong local defense." },
+  port: { type: "port", name: "Port", icon: "⚓", cost: 800, buildSeconds: 60, era: "Medieval", limit: 5, coastal: true, description: "Creates trade from coasts or navigable rivers." },
+  university: { type: "university", name: "University", icon: "▥", cost: 1200, buildSeconds: 75, era: "Industrial", limit: 5, description: "Increases research output." },
+  market: { type: "market", name: "Market", icon: "◇", cost: 700, buildSeconds: 40, era: "Industrial", limit: 5, description: "Improves tax and trade income." },
+  silo: { type: "silo", name: "Missile Silo", icon: "▲", cost: 4200, buildSeconds: 120, era: "Modern", limit: 5, description: "Launches expensive strategic missiles." },
+  sam: { type: "sam", name: "SAM Battery", icon: "⌁", cost: 2600, buildSeconds: 90, era: "Modern", limit: 5, description: "Automatically intercepts incoming missiles." },
   archive: { type: "archive", name: "Archive of Ages", icon: "▤", cost: 5000, buildSeconds: 180, era: "Medieval", limit: 1, wonder: true, description: "+20% national research." },
   exchange: { type: "exchange", name: "Grand Exchange", icon: "◈", cost: 5500, buildSeconds: 180, era: "Industrial", limit: 1, wonder: true, description: "+20% national income." },
   command: { type: "command", name: "Hall of Command", icon: "✦", cost: 6000, buildSeconds: 180, era: "Modern", limit: 1, wonder: true, description: "+20% general XP and defense." },

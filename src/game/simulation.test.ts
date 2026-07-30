@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BUILDINGS, ERA_ORDER, MAX_BUILDING_LEVEL, TECHS, buildingUpgradeCost } from "./data";
+import { BUILDINGS, ERA_ORDER, MAX_BUILDING_LEVEL, TECHS, TERRAIN_INFO, buildingUpgradeCost } from "./data";
 import { RoomSimulation } from "./simulation";
 import { TICKS_PER_SECOND, TerrainKind, type Nation, type WorldData } from "./types";
 
@@ -228,7 +228,7 @@ describe("land and naval expansion", () => {
     expect(simulation.command({ type: "attack", cell: deepTarget, commitment: 0.2 })).toBe(true);
     expect(simulation.attacks[0].targetCell).toBe(deepTarget);
     expect(simulation.attacks[0].frontCell).toBe(row + 3);
-    simulation.step(1);
+    simulation.step(5);
     expect(simulation.owner[row + 3]).toBe(player.id);
   });
 
@@ -297,9 +297,9 @@ describe("land and naval expansion", () => {
 
     expect(simulation.command({ type: "attack", cell: 15, commitment: 0.5 })).toBe(true);
     const initialTroops = simulation.attacks[0].troops;
-    simulation.step(20);
+    simulation.step(40);
     expect(simulation.attacks[0].capturedCells).toBeGreaterThanOrEqual(8);
-    expect(simulation.attacks[0].troops).toBeLessThan(initialTroops * 0.96);
+    expect(simulation.attacks[0].troops).toBeLessThan(initialTroops * 0.97);
   });
 
   it("lets a defender assign non-casualty strength that cancels attackers one for one", () => {
@@ -326,7 +326,7 @@ describe("land and naval expansion", () => {
     expect(defender.population).toBe(10000);
     expect(simulation.attacks[0].defendingTroops).toBe(2500);
     expect(simulation.attacks[0].countered).toBe(true);
-    simulation.step(1);
+    simulation.step(5);
     expect(simulation.attacks[0].active).toBe(false);
     expect(simulation.attacks[0].troops).toBe(0);
     expect(simulation.attacks[0].defendingTroops).toBe(0);
@@ -353,7 +353,7 @@ describe("land and naval expansion", () => {
 
     const initialDefenderPopulation = defender.population;
     expect(simulation.command({ type: "attack", cell: 17, commitment: 0.45 })).toBe(true);
-    simulation.step(1);
+    simulation.step(5);
     expect(simulation.attacks[0].troops).toBeLessThan(simulation.attacks[0].initialTroops);
     expect(defender.population).toBe(initialDefenderPopulation);
     expect(defender.alive).toBe(true);
@@ -471,6 +471,54 @@ describe("land and naval expansion", () => {
     expect(simulation.canLaunchRiverFleet(player.id, target)).toBe(true);
     expect(simulation.command({ type: "naval_attack", cell: target, commitment: 0.2 })).toBe(true);
     expect(simulation.navalExpeditions[0].routeCells).toEqual([source, sourceChannel, targetChannel, target]);
+  });
+
+  it("connects different river systems through their water endpoints", () => {
+    const width = 30;
+    const height = 4;
+    const world = landWorld(width, height);
+    const source = width + 2;
+    const sourceRiverCells = [width + 3, width + 4, width + 5];
+    const targetRiverCells = [width + 24, width + 23, width + 22];
+    const target = width + 21;
+    const riverMask = new Uint8Array(width * height);
+    for (const cell of sourceRiverCells) riverMask[cell] = 1;
+    for (const cell of targetRiverCells) riverMask[cell] = 2;
+    world.riverMask = riverMask;
+    world.rivers = [
+      { id: 1, name: "West River", rank: 1, cells: sourceRiverCells },
+      { id: 2, name: "East River", rank: 1, cells: targetRiverCells },
+    ];
+    world.landCells = world.landCells.filter((cell) => riverMask[cell] === 0);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "River Network");
+    player.capital = source;
+    simulation.nations.push(player);
+    simulation.owner[source] = player.id;
+    simulation.mode = "playing";
+
+    expect(simulation.command({ type: "naval_attack", cell: target, commitment: 0.2 })).toBe(true);
+    expect(simulation.navalExpeditions[0].riverName).toContain("West River–East River");
+    expect(simulation.navalExpeditions[0].routeCells).toContain(sourceRiverCells.at(-1));
+    expect(simulation.navalExpeditions[0].routeCells).toContain(targetRiverCells.at(-1));
+  });
+
+  it("requires an alliance to be broken before land or fleet attacks", () => {
+    const { simulation, source, target } = coastalSimulation();
+    const ally = nation(2, "ai", "Coastal Ally");
+    ally.capital = target;
+    simulation.nations.push(ally);
+    simulation.owner[target] = ally.id;
+    simulation.nations[0].allies = [ally.id];
+    ally.allies = [simulation.nations[0].id];
+
+    expect(simulation.command({ type: "attack", cell: target, commitment: 0.2 })).toBe(false);
+    expect(simulation.commandFailure()).toContain("Break the alliance");
+    expect(simulation.command({ type: "naval_attack", cell: target, commitment: 0.2 })).toBe(false);
+    expect(simulation.commandFailure()).toContain("Break the alliance");
+    expect(simulation.command({ type: "diplomacy", nationId: ally.id, action: "break" })).toBe(true);
+    expect(simulation.command({ type: "naval_attack", cell: target, commitment: 0.2 })).toBe(true);
+    expect(simulation.navalExpeditions[0].sourceCell).toBe(source);
   });
 
   it("does not reduce defender population when a naval landing is resolved", () => {
@@ -648,7 +696,7 @@ describe("fallout and Port fleets", () => {
       if (fallout) simulation.falloutUntil[8] = 900;
       simulation.mode = "playing";
       expect(simulation.command({ type: "attack", cell: 8, commitment: 0.5 })).toBe(true);
-      simulation.step(1);
+      simulation.step(5);
       return simulation.attacks[0].troops;
     };
     const normalSurvivors = make(false);
@@ -699,6 +747,68 @@ describe("fallout and Port fleets", () => {
     expect(simulation.warships).toHaveLength(1);
     expect(simulation.tradeShips.some((ship) => ship.piratedBy === 1)).toBe(true);
     expect(a.money).toBeGreaterThan(moneyBefore - 1200);
+  });
+
+  it("lets riverbank Ports commission a visible persistent Warship", () => {
+    const world = landWorld(12, 4);
+    const portCell = world.width + 3;
+    const channel = world.width + 4;
+    world.riverMask = new Uint8Array(world.width * world.height);
+    world.riverMask[channel] = 1;
+    world.rivers = [{ id: 1, name: "Port River", rank: 1, cells: [channel] }];
+    world.landCells = world.landCells.filter((cell) => cell !== channel);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "River Harbor");
+    player.era = "Medieval";
+    player.money = 20_000;
+    simulation.nations.push(player);
+    simulation.owner[portCell] = player.id;
+    simulation.mode = "playing";
+
+    expect(simulation.command({ type: "build", cell: portCell, building: "port" })).toBe(true);
+    simulation.step(BUILDINGS.port.buildSeconds * TICKS_PER_SECOND);
+    const port = simulation.buildings.find((building) => building.type === "port")!;
+    expect(simulation.command({ type: "build_warship", portId: port.id })).toBe(true);
+    simulation.step(20);
+    expect(simulation.warships[0].active).toBe(true);
+    expect(simulation.warships[0].cell).toBe(portCell);
+  });
+
+  it("uses a defending Warship to destroy a transport before landing", () => {
+    const width = 20;
+    const height = 5;
+    const terrain = new Uint8Array(width * height);
+    const elevation = new Uint8Array(width * height);
+    const source = 2 * width + 2;
+    const target = 2 * width + 4;
+    terrain[source] = TerrainKind.Open;
+    terrain[target] = TerrainKind.Open;
+    elevation[source] = 40;
+    elevation[target] = 40;
+    const simulation = new RoomSimulation({ width, height, terrain, elevation, landCells: [source, target] });
+    const attacker = nation(1, "human", "Transport Nation");
+    attacker.capital = source;
+    simulation.nations.push(attacker);
+    simulation.owner[source] = attacker.id;
+    simulation.mode = "playing";
+    const defender = nation(2, "ai", "Fleet Shield");
+    defender.capital = target;
+    simulation.nations.push(defender);
+    simulation.owner[target] = defender.id;
+    simulation.buildings.push({
+      id: 1, type: "port", owner: defender.id, cell: target, state: "completed", progress: 1,
+      buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 0,
+    });
+    simulation.warships.push({
+      id: 1, owner: defender.id, portId: 1, cell: target, health: 100, maxHealth: 100,
+      state: "patrol", lastFireTick: 0, active: true,
+    });
+
+    expect(simulation.command({ type: "naval_attack", cell: target, commitment: 0.4 })).toBe(true);
+    simulation.step(5);
+    expect(simulation.navalExpeditions[0].resolved).toBe(true);
+    expect(simulation.owner[target]).toBe(defender.id);
+    expect(simulation.events.at(-1)?.message).toContain("before it reached land");
   });
 
   it("upgrades a selected Port and improves ships commissioned from it", () => {
@@ -773,5 +883,55 @@ describe("population growth", () => {
     expect(lowNation.population).toBeLessThanOrEqual(lowNation.maxPopulation);
     expect(highNation.population).toBeLessThanOrEqual(highNation.maxPopulation);
     expect(lowNation.maxPopulation).toBeCloseTo(highNation.maxPopulation);
+  });
+});
+
+describe("terrain, economy, and construction rules", () => {
+  it("uses the requested terrain casualties and five-building caps", () => {
+    expect(BUILDINGS.city.limit).toBe(5);
+    expect(BUILDINGS.port.limit).toBe(5);
+    expect(BUILDINGS.silo.limit).toBe(5);
+    expect(BUILDINGS.sam.limit).toBe(5);
+    expect(BUILDINGS.capital.limit).toBe(1);
+    expect(BUILDINGS.archive.limit).toBe(1);
+    expect(TERRAIN_INFO[TerrainKind.Desert].attackLoss).toBe(1.5);
+    expect(TERRAIN_INFO[TerrainKind.Mountain].attackLoss).toBe(2.5);
+  });
+
+  it("rejects a sixth ordinary building of the same type", () => {
+    const world = landWorld(10, 3);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Five City Nation");
+    player.money = 100_000;
+    simulation.nations.push(player);
+    simulation.mode = "playing";
+    for (let cell = 0; cell < 6; cell += 1) simulation.owner[cell] = player.id;
+    for (let cell = 0; cell < 5; cell += 1) {
+      expect(simulation.command({ type: "build", cell, building: "city" })).toBe(true);
+    }
+    expect(simulation.command({ type: "build", cell: 5, building: "city" })).toBe(false);
+    expect(simulation.commandFailure()).toContain("limit reached (5)");
+  });
+
+  it("reports land, city, taxes, trade, and piracy breakdowns", () => {
+    const simulation = new RoomSimulation(landWorld(10, 4));
+    const player = nation(1, "human", "Open Books");
+    player.land = 16;
+    player.population = 18_000;
+    player.tradePartners = [2];
+    simulation.nations.push(player, nation(2, "ai", "Trade Partner"));
+    simulation.buildings.push(
+      { id: 1, type: "city", owner: 1, cell: 1, state: "completed", progress: 1, buildTicks: 1, integrity: 100, level: 2, wonder: false, cooldownUntil: 0 },
+      { id: 2, type: "market", owner: 1, cell: 2, state: "completed", progress: 1, buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 0 },
+      { id: 3, type: "port", owner: 1, cell: 3, state: "completed", progress: 1, buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 0 },
+    );
+    simulation.warships.push({ id: 1, owner: 1, portId: 3, cell: 3, health: 100, maxHealth: 100, state: "patrol", lastFireTick: 0, active: true });
+    const population = simulation.populationBreakdown(1);
+    const treasury = simulation.treasuryBreakdown(1);
+    expect(population.land).toBeGreaterThan(0);
+    expect(population.cities).toBeGreaterThan(8000);
+    expect(treasury.populationTaxes).toBeGreaterThan(0);
+    expect(treasury.trading).toBeGreaterThan(0);
+    expect(treasury.piracyEstimate).toBeGreaterThan(0);
   });
 });

@@ -3,7 +3,7 @@ import { TERRAIN_INFO } from "./game/data";
 import { GlobeRenderer } from "./game/renderer";
 import { RoomSimulation } from "./game/simulation";
 import { GameUI } from "./game/ui";
-import { createWorld, cellToLonLat, isPlayableLand, riverNameAt } from "./game/world";
+import { MAJOR_LAKES, createWorld, cellToLonLat, isPlayableLand, neighbors, riverNameAt } from "./game/world";
 import { NETWORK_BROADCAST_TICKS, TICKS_PER_SECOND, type GameConfig, type GameSummary, TerrainKind } from "./game/types";
 
 declare global {
@@ -22,6 +22,8 @@ const app = document.querySelector<HTMLElement>("#app");
 if (!app) throw new Error("Missing #app root");
 
 const world = createWorld(42);
+const terrainTypeCounts = new Uint32Array(TerrainKind.Snow + 1);
+for (const kind of world.visualTerrain ?? world.terrain) terrainTypeCounts[kind] += 1;
 const simulation = new RoomSimulation(world);
 const ui = new GameUI(app, simulation, world);
 const canvasHost = app.querySelector<HTMLElement>("#canvas-host");
@@ -139,10 +141,29 @@ window.render_game_to_text = (): string => {
     majorRivers: {
       count: world.rivers?.length ?? 0,
       navigable: true,
+      interconnectedThroughWater: true,
+      connectedToWaterCount: world.rivers?.filter((river) => {
+        const endpoint = river.cells.at(-1);
+        return endpoint !== undefined && neighbors(endpoint, world).some((cell) => world.terrain[cell] === TerrainKind.Ocean);
+      }).length ?? 0,
       unclaimableCells: world.riverMask?.reduce((count, value) => count + (value > 0 ? 1 : 0), 0) ?? 0,
+    },
+    majorLakes: { count: MAJOR_LAKES.length, names: MAJOR_LAKES.map((lake) => lake.name) },
+    terrainTypes: {
+      grassland: terrainTypeCounts[TerrainKind.Open],
+      desert: terrainTypeCounts[TerrainKind.Desert],
+      mountain: terrainTypeCounts[TerrainKind.Mountain],
+      snow: terrainTypeCounts[TerrainKind.Snow],
+      forest: terrainTypeCounts[TerrainKind.Forest],
+      tundra: terrainTypeCounts[TerrainKind.Tundra],
     },
     combatRules: {
       conventionalDefenderPopulationLoss: false,
+      territoryCaptureResolutionsPerSecond: 2,
+      desertAttackerLoss: "1.5x",
+      mountainAttackerLoss: "2.5x",
+      alliedTargetsRequireAllianceBreak: true,
+      warshipsDestroyTransportFleetsBeforeLanding: true,
       attackerLossFactors: ["terrain", "defender population density", "technology", "general", "Fortress", "Capital", "encirclement", "fallout"],
       defenderPopulationReachesZeroOnlyOnTerritorialElimination: true,
     },
@@ -161,12 +182,18 @@ window.render_game_to_text = (): string => {
       totalResearch: Math.round(summary.player.totalResearch), landCells: summary.player.land,
       activeFronts: summary.attacks.filter((attack) => attack.attacker === summary.playerId).length,
       technologies: summary.player.techs.length,
+      populationCapacityBreakdown: simulation.populationBreakdown(summary.player.id),
+      treasuryIncomePerSecond: simulation.treasuryBreakdown(summary.player.id),
       eraUpgrade: summary.player.eraUpgradeTarget ? {
         target: summary.player.eraUpgradeTarget,
         secondsRemaining: Math.max(0, ((summary.player.eraUpgradeCompleteTick ?? summary.tick) - summary.tick) / TICKS_PER_SECOND),
       } : null,
     } : null,
-    visibleNations: summary.nations.filter((nation) => nation.alive && nation.kind !== "tribe").slice(0, 20).map((nation) => ({ id: nation.id, name: nation.name, kind: nation.kind, era: nation.era, land: nation.land })),
+    visibleNations: summary.nations.filter((nation) => nation.alive && nation.kind !== "tribe").slice(0, 20).map((nation) => ({
+      id: nation.id, name: nation.name, kind: nation.kind, era: nation.era, land: nation.land,
+      population: Math.round(nation.population), treasury: Math.round(nation.money),
+      alliedWithPlayer: nation.allies.includes(summary.playerId),
+    })),
     leaderboard: {
       ...ui.leaderboardState(),
       rows: summary.nations
@@ -190,6 +217,13 @@ window.render_game_to_text = (): string => {
     warships: summary.warships.map((ship) => ({ id: ship.id, owner: ship.owner, health: Math.round(ship.health), state: ship.state, targetType: ship.targetType, targetId: ship.targetId })),
     ownershipShadersVisible: globe.isOwnershipVisible(),
     viewMode: globe.isOwnershipVisible() ? "satellite-with-transparent-ownership" : "artistic-terrain-types",
+    graphics: {
+      simulatedSun: false,
+      globeIllumination: "uniform",
+      nationOverlay: "color-and-unique-pattern",
+      distinctThreeJsModels: ["all buildings", "atomic missile", "hydrogen missile", "MIRV", "warhead", "SAM interceptor", "transport vessel", "trade vessel", "warship"],
+      buildingUpgradeScale: "subtle, capped at 1.65x",
+    },
     falloutCellCount: summary.falloutCells.length,
     performance: {
       simulationHz: TICKS_PER_SECOND,

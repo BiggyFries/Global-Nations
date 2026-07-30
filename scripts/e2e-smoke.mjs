@@ -97,8 +97,11 @@ const uiConstruction = await page.evaluate(() => JSON.parse(window.render_game_t
 if (!uiConstruction.buildings.some((building) => building.type === "city" && building.cell === constructionSite.cell)) throw new Error("Construction UI did not place the City");
 
 await page.click('[data-panel="tech"]');
-await page.evaluate(() => window.__globalNations.simulation.command({ type: "dev_resources" }));
-await page.waitForTimeout(100);
+await page.evaluate(() => {
+  window.__globalNations.simulation.command({ type: "dev_resources" });
+  window.advanceTime(100);
+});
+await page.waitForTimeout(150);
 const firstTech = await page.locator("[data-tech]").first().getAttribute("data-tech");
 await page.locator("[data-tech]").first().click();
 const uiResearch = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
@@ -204,6 +207,15 @@ await page.click('[data-action="build-warship"]');
 const navalBuildings = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (!navalBuildings.buildings.some((building) => building.type === "port" && building.cell === portCell && building.state === "completed")) throw new Error("Port did not complete");
 if (!navalBuildings.warships.some((ship) => ship.owner === 1)) throw new Error("Port Warship control failed");
+await page.evaluate((cell) => {
+  const { globe } = window.__globalNations;
+  globe.focusCell(cell, 4.15);
+  globe.camera.position.setLength(4.15);
+  globe.camera.lookAt(0, 0, 0);
+  globe.controls.update();
+}, portCell);
+await page.waitForTimeout(180);
+await page.screenshot({ path: shot("warship-port.png") });
 
 await page.evaluate(() => {
   const { simulation, globe } = window.__globalNations;

@@ -9,6 +9,25 @@ const VISUAL_WIDTH = 2048;
 const VISUAL_HEIGHT = 1024;
 type Geometry = { type: "Polygon" | "MultiPolygon"; coordinates: number[][][] | number[][][][] };
 type RiverDefinition = { name: string; rank: number; points: Array<[lon: number, lat: number]> };
+type LakeDefinition = { name: string; lon: number; lat: number; lonRadius: number; latRadius: number };
+
+// Large inland bodies remain water in both gameplay and presentation. The
+// ellipses are deliberately conservative so nearby coastlines remain intact.
+export const MAJOR_LAKES: LakeDefinition[] = [
+  { name: "Caspian Sea", lon: 50.5, lat: 42.1, lonRadius: 3.2, latRadius: 5.3 },
+  { name: "Lake Superior", lon: -87.5, lat: 47.7, lonRadius: 3.2, latRadius: 1.45 },
+  { name: "Lake Michigan", lon: -87, lat: 44.1, lonRadius: 1.25, latRadius: 2.7 },
+  { name: "Lake Huron", lon: -82.8, lat: 45.2, lonRadius: 1.8, latRadius: 1.8 },
+  { name: "Lake Erie", lon: -81.2, lat: 42.2, lonRadius: 2.1, latRadius: 0.65 },
+  { name: "Lake Ontario", lon: -77.8, lat: 43.7, lonRadius: 1.4, latRadius: 0.55 },
+  { name: "Great Bear Lake", lon: -121.3, lat: 66.1, lonRadius: 2.6, latRadius: 1.4 },
+  { name: "Great Slave Lake", lon: -113.5, lat: 61.8, lonRadius: 2.8, latRadius: 1.15 },
+  { name: "Lake Baikal", lon: 108, lat: 53.5, lonRadius: 0.85, latRadius: 3.0 },
+  { name: "Lake Victoria", lon: 33, lat: -1.1, lonRadius: 1.7, latRadius: 1.45 },
+  { name: "Lake Tanganyika", lon: 29.6, lat: -6.2, lonRadius: 0.55, latRadius: 2.9 },
+  { name: "Lake Malawi", lon: 34.5, lat: -12.2, lonRadius: 0.45, latRadius: 2.0 },
+  { name: "Lake Titicaca", lon: -69.35, lat: -15.8, lonRadius: 0.65, latRadius: 0.48 },
+];
 
 // Deliberately limited to major navigable systems. The hand-tuned centerlines
 // follow the real drainage corridors at the game's world scale, while the
@@ -116,28 +135,32 @@ function geographicDryness(lon: number, lat: number, noise: number): number {
 
 function classifyTerrain(lon: number, lat: number, noise: number, moisture: number, elevation: number): TerrainKind {
   const absLat = Math.abs(lat);
-  if (absLat > 76 || (absLat > 67 && elevation > 0.42)) return TerrainKind.Snow;
-  if (elevation > 0.94) return TerrainKind.Snow;
-  if (elevation > 0.52) return TerrainKind.Mountain;
+  if (absLat > 63 || (absLat > 58 && moisture < 0.48)) return TerrainKind.Snow;
+  if (elevation > 0.91) return TerrainKind.Snow;
+  if (elevation > 0.44) return TerrainKind.Mountain;
   const dry = geographicDryness(lon, lat, 1 - moisture);
   if (dry > 0.66 && elevation < 0.58) return TerrainKind.Desert;
-  if (absLat > 63 || (absLat > 58 && moisture < 0.48)) return TerrainKind.Tundra;
-  const tropicalWet = Math.max(0, 1 - absLat / 25) * moisture;
-  const amazon = softBand(lon, -82, -42, 9) * softBand(lat, -16, 8, 6);
-  const congo = softBand(lon, 8, 31, 6) * softBand(lat, -9, 7, 5);
-  const southeastAsia = softBand(lon, 94, 151, 13) * softBand(lat, -12, 27, 10);
-  const borealNorthAmerica = softBand(lon, -168, -52, 18) * softBand(lat, 45, 68, 8);
-  const borealEurasia = softBand(lon, 8, 170, 22) * softBand(lat, 48, 69, 8);
-  const rainforestBias = Math.max(amazon, congo, southeastAsia) * (0.62 + moisture * 0.58);
-  const borealBias = Math.max(borealNorthAmerica, borealEurasia);
-  const temperateNorthAmerica = softBand(lon, -99, -63, 9) * softBand(lat, 29, 52, 7);
-  const temperateEurope = softBand(lon, -12, 38, 12) * softBand(lat, 39, 61, 7);
-  const temperateEastAsia = softBand(lon, 101, 150, 13) * softBand(lat, 23, 53, 9);
-  const temperateBias = Math.max(temperateNorthAmerica, temperateEurope, temperateEastAsia);
-  if (rainforestBias > 0.63 || borealBias * moisture > 0.39 || temperateBias * (0.55 + moisture * 0.45) > 0.68 || tropicalWet * moisture > 0.72) {
-    return TerrainKind.Forest;
-  }
+  // Vegetation remains visible in the satellite art, but Forest is no longer a
+  // separate rules class. Its former regions use the closest active type.
+  void noise;
   return TerrainKind.Open;
+}
+
+function drawLakes(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+  ctx.save();
+  ctx.fillStyle = "#000";
+  for (const lake of MAJOR_LAKES) {
+    const x = ((lake.lon + 180) / 360) * width;
+    const y = ((90 - lake.lat) / 180) * height;
+    const radiusX = (lake.lonRadius / 360) * width;
+    const radiusY = (lake.latRadius / 180) * height;
+    for (const offset of [-width, 0, width]) {
+      ctx.beginPath();
+      ctx.ellipse(x + offset, y, Math.max(1, radiusX), Math.max(1, radiusY), 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
 }
 
 function drawRing(ctx: CanvasRenderingContext2D, ring: number[][], width: number, height: number, offset: number): void {
@@ -209,6 +232,35 @@ function rasterizeRiverCells(river: RiverDefinition, width: number, height: numb
   return cells;
 }
 
+function extendRiverToWater(cells: number[], width: number, height: number, terrain: Uint8Array): number[] {
+  if (!cells.length) return cells;
+  const world = { width, height };
+  const endpoint = cells[cells.length - 1];
+  if (neighbors(endpoint, world).some((cell) => terrain[cell] === TerrainKind.Ocean)) return cells;
+  const queue = [endpoint];
+  const parent = new Int32Array(width * height);
+  parent.fill(-2);
+  parent[endpoint] = -1;
+  let found = -1;
+  for (let head = 0; head < queue.length && head < 30_000; head += 1) {
+    const cell = queue[head];
+    if (cell !== endpoint && neighbors(cell, world).some((next) => terrain[next] === TerrainKind.Ocean)) {
+      found = cell;
+      break;
+    }
+    for (const next of neighbors(cell, world)) {
+      if (terrain[next] === TerrainKind.Ocean || parent[next] !== -2) continue;
+      parent[next] = cell;
+      queue.push(next);
+    }
+  }
+  if (found < 0) return cells;
+  const extension: number[] = [];
+  for (let current = found; current !== endpoint && current >= 0; current = parent[current]) extension.push(current);
+  extension.reverse();
+  return [...cells, ...extension];
+}
+
 export function createWorld(seed = 42): WorldData {
   const canvas = document.createElement("canvas");
   canvas.width = VISUAL_WIDTH;
@@ -229,6 +281,7 @@ export function createWorld(seed = 42): WorldData {
     if (geometry.type === "Polygon") drawPolygon(ctx, geometry.coordinates as number[][][], VISUAL_WIDTH, VISUAL_HEIGHT);
     else for (const polygon of geometry.coordinates as number[][][][]) drawPolygon(ctx, polygon, VISUAL_WIDTH, VISUAL_HEIGHT);
   }
+  drawLakes(ctx, VISUAL_WIDTH, VISUAL_HEIGHT);
   const pixels = ctx.getImageData(0, 0, VISUAL_WIDTH, VISUAL_HEIGHT).data;
   const riverCanvas = document.createElement("canvas");
   riverCanvas.width = VISUAL_WIDTH;
@@ -307,7 +360,7 @@ export function createWorld(seed = 42): WorldData {
       id: index + 1,
       name: river.name,
       rank: river.rank,
-      cells: rasterizeRiverCells(river, WORLD_WIDTH, WORLD_HEIGHT, terrain),
+      cells: extendRiverToWater(rasterizeRiverCells(river, WORLD_WIDTH, WORLD_HEIGHT, terrain), WORLD_WIDTH, WORLD_HEIGHT, terrain),
     };
     for (const cell of route.cells) if (riverMask[cell] === 0) riverMask[cell] = route.id;
     return route;
