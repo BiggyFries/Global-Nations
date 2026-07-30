@@ -104,7 +104,7 @@ const neutralCampaignTarget = await page.evaluate(() => {
   for (const owned of world.landCells) {
     if (simulation.owner[owned] !== 1) continue;
     for (const cell of around(owned)) {
-      if (world.terrain[cell] === 0 || simulation.owner[cell] !== 0) continue;
+      if (world.terrain[cell] === 0 || world.riverMask?.[cell] || simulation.owner[cell] !== 0) continue;
       const point = globe.screenPositionForCell(cell);
       if (point.visible && point.x > 100 && point.x < 960 && point.y > 100 && point.y < 610) return { cell, point };
     }
@@ -139,7 +139,7 @@ const attackTarget = await page.evaluate(() => {
   for (const owned of world.landCells) {
     if (simulation.owner[owned] !== 1) continue;
     for (const cell of neighbors(owned)) {
-      if (world.terrain[cell] === 0 || simulation.owner[cell] === 1) continue;
+      if (world.terrain[cell] === 0 || world.riverMask?.[cell] || simulation.owner[cell] === 1) continue;
       const point = globe.screenPositionForCell(cell);
       if (!point.visible || point.x <= 100 || point.x >= 960 || point.y <= 100 || point.y >= 610) continue;
       fallback ??= { cell, point, deep: false };
@@ -157,7 +157,7 @@ const attackTarget = await page.evaluate(() => {
         const ty = Math.floor(target / world.width) + dy;
         if (ty < 0 || ty >= world.height) { valid = false; break; }
         const next = ty * world.width + tx;
-        if (world.terrain[next] === 0 || simulation.owner[next] !== simulation.owner[cell]) { valid = false; break; }
+        if (world.terrain[next] === 0 || world.riverMask?.[next] || simulation.owner[next] !== simulation.owner[cell]) { valid = false; break; }
         target = next;
         routeCells.push(next);
       }
@@ -172,7 +172,8 @@ const attackTarget = await page.evaluate(() => {
           simulation.ownershipRevision += 1;
           simulation.frontierRevision = -1;
         }
-        return { cell: target, point: deepPoint, deep: true, owner: simulation.owner[target] };
+        globe.focusCell(target, 5.8);
+        return { cell: target, point: globe.screenPositionForCell(target), deep: true, owner: simulation.owner[target] };
       }
     }
   }
@@ -394,7 +395,7 @@ const islandState = await page.evaluate(() => {
     visited[start] = 1;
     for (let head = 0; head < component.length; head += 1) {
       for (const next of around(component[head])) {
-        if (visited[next] || world.terrain[next] === 0) continue;
+        if (visited[next] || world.terrain[next] === 0 || world.riverMask?.[next]) continue;
         visited[next] = 1;
         component.push(next);
       }
@@ -428,6 +429,73 @@ if (islandCoverage.ownedCells !== islandState.size || Math.abs(islandCoverage.po
   throw new Error(`Small-island ownership coverage failed: ${JSON.stringify({ islandState, islandCoverage })}`);
 }
 
+const riverScenario = await page.evaluate(() => {
+  const { simulation, globe } = window.__globalNations;
+  const world = simulation.world;
+  const playable = new Set(world.landCells);
+  const around = (cell) => {
+    const x = cell % world.width;
+    const y = Math.floor(cell / world.width);
+    const cells = [y * world.width + ((x - 1 + world.width) % world.width), y * world.width + ((x + 1) % world.width)];
+    if (y > 0) cells.push((y - 1) * world.width + x);
+    if (y < world.height - 1) cells.push((y + 1) * world.width + x);
+    return cells;
+  };
+  let route;
+  for (const river of world.rivers ?? []) {
+    for (let sourceIndex = 0; sourceIndex < river.cells.length && !route; sourceIndex += 1) {
+      const source = around(river.cells[sourceIndex]).find((cell) => playable.has(cell) && !world.riverMask[cell]);
+      if (source === undefined) continue;
+      for (let targetIndex = sourceIndex + 4; targetIndex < Math.min(river.cells.length, sourceIndex + 32); targetIndex += 1) {
+        const target = around(river.cells[targetIndex]).find((cell) => playable.has(cell) && !world.riverMask[cell] && cell !== source);
+        if (target !== undefined) {
+          route = { riverId: river.id, riverName: river.name, source, target, channel: river.cells[Math.floor((sourceIndex + targetIndex) / 2)] };
+          break;
+        }
+      }
+    }
+    if (route) break;
+  }
+  if (!route) throw new Error("No navigable major-river banks were generated");
+  simulation.owner[route.source] = simulation.playerId;
+  simulation.owner[route.target] = 0;
+  simulation.nations[0].land += 1;
+  simulation.nations[0].population = Math.max(simulation.nations[0].population, 20000);
+  simulation.ownershipRevision += 1;
+  simulation.mapRevision += 1;
+  simulation.setSelectedCell(route.target);
+  globe.focusCell(route.target, 3.8);
+  return { ...route, point: globe.screenPositionForCell(route.target) };
+});
+await page.locator("#attack-population").fill("12");
+await page.mouse.click(riverScenario.point.x, riverScenario.point.y, { button: "right" });
+await page.waitForTimeout(120);
+if (!(await page.locator('[data-radial-action="fleet"]').isVisible())) throw new Error(`Riverbank did not expose Fleet: ${JSON.stringify(riverScenario)}`);
+if (!(await page.locator("#radial-menu").textContent()).includes(riverScenario.riverName)) throw new Error("River command menu does not identify the waterway.");
+await page.click('[data-radial-action="fleet"]');
+await page.waitForTimeout(250);
+const riverFleet = await page.evaluate((channel) => {
+  const { simulation } = window.__globalNations;
+  simulation.setSelectedCell(channel);
+  return { channelOwner: simulation.owner[channel], state: JSON.parse(window.render_game_to_text()) };
+}, riverScenario.channel);
+if (riverFleet.channelOwner !== 0 || riverFleet.state.selected.river !== riverScenario.riverName || riverFleet.state.selected.claimable !== false) {
+  throw new Error(`River ownership/inspection failed: ${JSON.stringify(riverFleet)}`);
+}
+const activeRiverFleet = riverFleet.state.navalExpeditions.find((fleet) => fleet.routeKind === "river");
+if (!activeRiverFleet || activeRiverFleet.riverName !== riverScenario.riverName || activeRiverFleet.routeCellCount < 3) {
+  throw new Error(`River fleet routing failed: ${JSON.stringify(riverFleet.state.navalExpeditions)}`);
+}
+await page.screenshot({ path: shot("river-fleet-satellite.png") });
+await page.keyboard.press("Space");
+await page.waitForTimeout(250);
+const terrainModeState = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
+if (terrainModeState.viewMode !== "artistic-terrain-types" || terrainModeState.ownershipShadersVisible) {
+  throw new Error(`Terrain-type view toggle failed: ${JSON.stringify(terrainModeState.viewMode)}`);
+}
+await page.screenshot({ path: shot("river-terrain-types.png") });
+await page.keyboard.press("Space");
+
 if (errors.length) throw new Error(`Browser console errors:\n${errors.join("\n")}`);
 await browser.close();
-console.log(JSON.stringify({ visualProfile, neutralCampaignTarget, neutralCampaign, attackTarget, attackLabel, attackState, capturedState, overlaysHidden, overlaysVisible, ownCapitalFocus, waterTarget, waterState, focusCapital, focusState, fleetTarget, fleetLaunch, fleetMidpoint, fleetReturn, fleetLanding, islandState, islandCoverage, errors }, null, 2));
+console.log(JSON.stringify({ visualProfile, neutralCampaignTarget, neutralCampaign, attackTarget, attackLabel, attackState, capturedState, overlaysHidden, overlaysVisible, ownCapitalFocus, waterTarget, waterState, focusCapital, focusState, fleetTarget, fleetLaunch, fleetMidpoint, fleetReturn, fleetLanding, islandState, islandCoverage, riverScenario, riverFleet, terrainModeState, errors }, null, 2));

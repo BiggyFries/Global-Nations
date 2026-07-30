@@ -302,7 +302,7 @@ describe("land and naval expansion", () => {
     expect(simulation.attacks[0].troops).toBeLessThan(initialTroops * 0.96);
   });
 
-  it("lets a defender commit a terrain-neutral counter-force that cancels attackers one for one", () => {
+  it("lets a defender assign non-casualty strength that cancels attackers one for one", () => {
     const world = landWorld(8, 2);
     const simulation = new RoomSimulation(world);
     const defender = nation(1, "human", "Counter Force");
@@ -323,14 +323,40 @@ describe("land and naval expansion", () => {
     simulation.mode = "playing";
 
     expect(simulation.command({ type: "defend_attack", attackId: 1, commitment: 0.25 })).toBe(true);
-    expect(defender.population).toBe(7500);
+    expect(defender.population).toBe(10000);
     expect(simulation.attacks[0].defendingTroops).toBe(2500);
     expect(simulation.attacks[0].countered).toBe(true);
     simulation.step(1);
     expect(simulation.attacks[0].active).toBe(false);
     expect(simulation.attacks[0].troops).toBe(0);
     expect(simulation.attacks[0].defendingTroops).toBe(0);
-    expect(defender.population).toBe(7500);
+    expect(defender.population).toBe(10000);
+  });
+
+  it("never reduces defender population during a conventional land attack", () => {
+    const world = landWorld(12, 3);
+    const simulation = new RoomSimulation(world);
+    const attacker = nation(1, "human", "Attacker");
+    const defender = nation(2, "ai", "Defender");
+    attacker.population = 100_000;
+    attacker.maxPopulation = 120_000;
+    attacker.capital = 13;
+    attacker.land = 1;
+    defender.population = 20_000;
+    defender.maxPopulation = 25_000;
+    defender.capital = 14;
+    defender.land = 4;
+    simulation.nations.push(attacker, defender);
+    simulation.owner[13] = attacker.id;
+    for (const cell of [14, 15, 16, 17]) simulation.owner[cell] = defender.id;
+    simulation.mode = "playing";
+
+    const initialDefenderPopulation = defender.population;
+    expect(simulation.command({ type: "attack", cell: 17, commitment: 0.45 })).toBe(true);
+    simulation.step(1);
+    expect(simulation.attacks[0].troops).toBeLessThan(simulation.attacks[0].initialTroops);
+    expect(defender.population).toBe(initialDefenderPopulation);
+    expect(defender.alive).toBe(true);
   });
 
   it("sets population to zero only when an attacking nation captures the final territory", () => {
@@ -372,6 +398,59 @@ describe("land and naval expansion", () => {
 
     expect(simulation.command({ type: "attack", cell: row + 8, commitment: 0.2 })).toBe(false);
     expect(simulation.commandFailure()).toContain("Fleet");
+  });
+
+  it("treats a major river as unclaimable water and requires a fleet to cross it", () => {
+    const width = 100;
+    const height = 3;
+    const terrain = new Uint8Array(width * height);
+    const elevation = new Uint8Array(width * height);
+    const source = width + 2;
+    const channel = width + 3;
+    const target = width + 4;
+    terrain[source] = TerrainKind.Open;
+    terrain[channel] = TerrainKind.Open;
+    terrain[target] = TerrainKind.Open;
+    elevation[source] = 40;
+    elevation[target] = 40;
+    const riverMask = new Uint8Array(width * height);
+    riverMask[channel] = 1;
+    const world: WorldData = {
+      width, height, terrain, elevation, landCells: [source, target], riverMask,
+      rivers: [{ id: 1, name: "Test River", rank: 1, cells: [channel] }],
+    };
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Riverbank Nation");
+    player.capital = source;
+    simulation.nations.push(player);
+    simulation.owner[source] = player.id;
+    simulation.mode = "playing";
+
+    expect(simulation.command({ type: "attack", cell: target, commitment: 0.25 })).toBe(false);
+    expect(simulation.commandFailure()).toContain("Fleet");
+    expect(simulation.command({ type: "naval_attack", cell: target, commitment: 0.25 })).toBe(true);
+    const fleet = simulation.navalExpeditions[0];
+    expect(fleet.routeKind).toBe("river");
+    expect(fleet.riverName).toBe("Test River");
+    expect(fleet.routeCells).toEqual([source, channel, target]);
+    simulation.step(fleet.arrivalTick - simulation.tick);
+    expect(simulation.owner[target]).toBe(player.id);
+    expect(simulation.owner[channel]).toBe(0);
+  });
+
+  it("does not reduce defender population when a naval landing is resolved", () => {
+    const { simulation, target } = coastalSimulation();
+    const defender = nation(2, "ai", "Coastal Defender");
+    defender.capital = target;
+    defender.land = 2;
+    simulation.nations.push(defender);
+    simulation.owner[target] = defender.id;
+    const initialDefenderPopulation = defender.population;
+
+    expect(simulation.command({ type: "naval_attack", cell: target, commitment: 0.4 })).toBe(true);
+    const fleet = simulation.navalExpeditions[0];
+    simulation.step(fleet.arrivalTick - simulation.tick);
+    expect(defender.population).toBe(initialDefenderPopulation);
   });
 
   it("produces one-second compact network frames with ownership deltas", () => {

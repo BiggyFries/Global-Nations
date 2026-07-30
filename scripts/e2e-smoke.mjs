@@ -76,14 +76,12 @@ const defenseState = await page.evaluate(() => {
   const attack = simulation.attacks.find((front) => front.id === 900001);
   return { population: simulation.nations[0].population, defendingTroops: attack?.defendingTroops, countered: attack?.countered };
 });
-if (!defenseState.countered || !(defenseState.defendingTroops > 0) || defenseState.population >= populationBeforeDefense) {
+if (!defenseState.countered || !(defenseState.defendingTroops > 0) || defenseState.population !== populationBeforeDefense) {
   throw new Error(`Defend counter-force failed: ${JSON.stringify(defenseState)}`);
 }
 await page.screenshot({ path: shot("incoming-defense.png") });
 constructionSite.point = await page.evaluate((cell) => {
   const { simulation, globe } = window.__globalNations;
-  const fakeAttack = simulation.attacks.find((front) => front.id === 900001);
-  simulation.nations[0].population += fakeAttack?.defendingTroops ?? 0;
   simulation.attacks.length = 0;
   simulation.setPaused(false);
   simulation.tick += 2;

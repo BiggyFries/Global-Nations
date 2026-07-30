@@ -44,16 +44,26 @@ export type BuildingType =
 export type MissileKind = "atomic" | "hydrogen" | "mirv" | "warhead" | "interceptor";
 export type EncirclementState = "candidate" | "active";
 
+export interface RiverRoute {
+  id: number;
+  name: string;
+  rank: number;
+  cells: number[];
+}
+
 export interface WorldData {
   width: number;
   height: number;
   terrain: Uint8Array;
   elevation: Uint8Array;
   landCells: number[];
+  riverMask?: Uint8Array;
+  rivers?: RiverRoute[];
   visualWidth?: number;
   visualHeight?: number;
   visualTerrain?: Uint8Array;
   visualElevation?: Uint8Array;
+  visualRiverMask?: Uint8Array;
 }
 
 export interface Nation {
@@ -120,6 +130,9 @@ export interface NavalExpedition {
   retreatStartTick: number;
   retreatArrivalTick: number;
   retreatStartProgress: number;
+  routeKind?: "ocean" | "river";
+  routeCells?: number[];
+  riverName?: string;
 }
 
 export interface TradeShip {
@@ -215,7 +228,7 @@ export interface NetworkFrame {
     eraIndex: number,
   ]>;
   attacks: Array<[id: number, attacker: number, defender: number, frontCell: number, troops: number, defendingTroops: number]>;
-  naval: Array<[id: number, owner: number, targetCell: number, population: number, arrivalTick: number]>;
+  naval: Array<[id: number, owner: number, sourceCell: number, targetCell: number, population: number, arrivalTick: number, routeKind: 0 | 1]>;
   missiles: Array<[id: number, kind: MissileKind, owner: number, targetCell: number, launchTick: number, impactTick: number]>;
 }
 

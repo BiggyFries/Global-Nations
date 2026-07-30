@@ -11,7 +11,7 @@ import {
 } from "./data";
 import type { RoomSimulation } from "./simulation";
 import { TICKS_PER_SECOND, TerrainKind, type BuildingType, type GameConfig, type GameSummary, type MissileKind, type WorldData } from "./types";
-import { neighbors } from "./world";
+import { adjacentRiverIds, neighbors, riverNameAt } from "./world";
 
 type Panel = "build" | "tech" | "diplomacy" | "strategic" | null;
 type PendingAction =
@@ -118,7 +118,7 @@ export class GameUI {
           <div class="resource"><small>Research</small><strong id="hud-research">0</strong><span>RP</span></div>
           <div class="resource"><small>Land</small><strong id="hud-land">0%</strong><span>of Earth</span></div>
           <div class="time-controls"><button data-speed="0" title="Pause">Ⅱ</button><button data-speed="1" class="active">1×</button><button data-speed="2">2×</button><button data-speed="4">4×</button></div>
-          <button data-action="toggle-overlays" class="icon-button overlay-toggle active" title="Toggle nation shaders (Space)">◐</button><button data-action="save" class="icon-button" title="Save">▣</button><button data-action="fullscreen" class="icon-button" title="Fullscreen">⛶</button>
+          <button data-action="toggle-overlays" class="icon-button overlay-toggle active" title="Toggle satellite/terrain-type view (Space)">◐</button><button data-action="save" class="icon-button" title="Save">▣</button><button data-action="fullscreen" class="icon-button" title="Fullscreen">⛶</button>
         </header>
 
         <div id="spawn-banner" class="spawn-banner glass-panel hidden"><div><span>CAPITAL RESERVATION</span><strong id="spawn-time">20.0</strong></div><p>Click valid land to move your Capital. Snow and ocean are unavailable.</p><button data-action="confirm-spawn">Confirm Capital</button></div>
@@ -150,7 +150,7 @@ export class GameUI {
           <button data-shortcut="4"><kbd>4</kbd><i>⌬</i>Research</button>
           <button data-shortcut="5"><kbd>5</kbd><i>△</i>Nuke</button>
           <button data-shortcut="6"><kbd>6</kbd><i>↩</i>Retreat all</button>
-          <span><kbd>Space</kbd><i>◐</i>Shaders</span>
+          <span><kbd>Space</kbd><i>◐</i>Terrain</span>
         </nav>
         <div id="end-screen" class="end-screen hidden"><div class="glass-panel"><p class="eyebrow">Match concluded</p><h2 id="end-title">Victory</h2><p id="end-copy"></p><button data-action="new-game" class="launch-button">Return to menu</button></div></div>
       </section>
@@ -243,7 +243,7 @@ export class GameUI {
       } else if (action === "fleet") {
         this.pending = { type: "fleet" };
         this.syncShortcutState();
-        this.showToast("Left-click a distant coast to inspect it, then right-click to launch a fleet.");
+        this.showToast("Left-click a coast or major riverbank, then right-click to launch a fleet.");
       } else if (action === "confirm-spawn") this.simulation.command({ type: "confirm_spawn" });
       else if (action === "save") {
         this.simulation.save();
@@ -379,7 +379,7 @@ export class GameUI {
     } else if (key === "2") {
       this.panel = null;
       this.pending = { type: "fleet", immediate: true };
-      this.showToast("Transport shortcut active · left-click coastal land.");
+      this.showToast("Transport shortcut active · left-click coastal or major-river land.");
     } else if (key === "3") {
       this.pending = null;
       this.panel = "build";
@@ -443,7 +443,7 @@ export class GameUI {
         this.syncShortcutState();
         return true;
       }
-      this.showToast(`Target selected. Right-click to ${this.pending.type === "fleet" ? "launch the fleet" : "attack"}.`);
+      this.showToast(`Target selected. Right-click to ${this.pending.type === "fleet" ? "launch the ocean or river fleet" : "attack"}.`);
       return true;
     }
     const pending = this.pending;
@@ -464,9 +464,11 @@ export class GameUI {
   handleCommandCell(cell: number, clientX: number, clientY: number): boolean {
     if (this.simulation.mode !== "playing") return false;
     this.simulation.setSelectedCell(cell);
-    if (this.world.terrain[cell] === TerrainKind.Ocean) {
+    if (this.world.terrain[cell] === TerrainKind.Ocean || (this.world.riverMask?.[cell] ?? 0) > 0) {
       this.closeRadialMenu();
-      this.showToast("Water cannot be claimed. Right-click coastal land for fleet commands.", true);
+      this.showToast((this.world.riverMask?.[cell] ?? 0) > 0
+        ? `${riverNameAt(cell, this.world) ?? "Major river"} water is unclaimable. Right-click land on the far bank for Fleet.`
+        : "Ocean water cannot be claimed. Right-click coastal land for fleet commands.", true);
       return true;
     }
     if (this.pending?.type === "build") {
@@ -479,11 +481,14 @@ export class GameUI {
     const owner = this.simulation.nations[ownerId - 1];
     const player = this.simulation.nations[this.simulation.playerId - 1];
     const coastal = neighbors(cell, this.world).some((next) => this.world.terrain[next] === TerrainKind.Ocean);
+    const riverIds = adjacentRiverIds(cell, this.world);
+    const riverbank = riverIds.length > 0;
+    const riverBankName = this.world.rivers?.find((river) => river.id === riverIds[0])?.name;
     const buttons: string[] = [];
     if (ownerId !== this.simulation.playerId) {
       buttons.push(`<button data-radial-action="attack" data-cell="${cell}" data-nation="${ownerId}"><b>⚔</b><span>Attack</span></button>`);
       buttons.push(`<button data-radial-action="attack-all" data-cell="${cell}" data-nation="${ownerId}"><b>✣</b><span>All fronts</span></button>`);
-      if (coastal) buttons.push(`<button data-radial-action="fleet" data-cell="${cell}" data-nation="${ownerId}"><b>≋</b><span>Fleet</span></button>`);
+      if (coastal || riverbank) buttons.push(`<button data-radial-action="fleet" data-cell="${cell}" data-nation="${ownerId}"><b>≋</b><span>${riverbank ? "River fleet" : "Fleet"}</span></button>`);
       if (owner && owner.kind !== "tribe") {
         const allied = Boolean(player?.allies.includes(owner.id));
         buttons.push(`<button data-radial-action="${allied ? "betray" : "ally"}" data-cell="${cell}" data-nation="${owner.id}"><b>${allied ? "⚡" : "◇"}</b><span>${allied ? "Betray" : "Ally"}</span></button>`);
@@ -500,7 +505,7 @@ export class GameUI {
       buttons.push(`<button data-radial-action="inspect" data-cell="${cell}" data-nation="${ownerId}"><b>◎</b><span>Inspect</span></button>`);
     }
     buttons.push(`<button class="radial-close" data-radial-action="close" data-cell="${cell}" data-nation="${ownerId}"><b>×</b><span>Close</span></button>`);
-    menu.innerHTML = `<div class="radial-title">${escapeHtml(owner?.name ?? "Unclaimed land")}${coastal ? " · Coast" : ""}</div><div class="radial-actions">${buttons.join("")}</div>`;
+    menu.innerHTML = `<div class="radial-title">${escapeHtml(owner?.name ?? "Unclaimed land")}${riverbank ? ` · ${escapeHtml(riverBankName ?? "Riverbank")}` : coastal ? " · Coast" : ""}</div><div class="radial-actions">${buttons.join("")}</div>`;
     menu.style.left = `${Math.max(104, Math.min(window.innerWidth - 104, clientX))}px`;
     menu.style.top = `${Math.max(104, Math.min(window.innerHeight - 104, clientY))}px`;
     menu.classList.remove("hidden");
@@ -522,7 +527,7 @@ export class GameUI {
       successText = `Continuous campaign opened with ${Math.round(this.attackCommitment * 100)}% total population.`;
     } else if (action === "fleet") {
       success = this.simulation.command({ type: "naval_attack", cell, commitment: this.attackCommitment });
-      successText = `Invasion fleet launched with ${Math.round(this.attackCommitment * 100)}% of available population.`;
+      successText = `Ocean or river fleet launched with ${Math.round(this.attackCommitment * 100)}% of available population.`;
     } else if (action === "ally" || action === "betray" || action === "trade") {
       success = this.simulation.command({ type: "diplomacy", nationId, action: action === "ally" ? "alliance" : action === "trade" ? "trade" : "break" });
       successText = action === "ally" ? "Alliance formed." : action === "trade" ? "Trade agreement opened." : "Agreements broken.";
@@ -570,7 +575,7 @@ export class GameUI {
   toggleOwnership(): void {
     const visible = this.overlayHandler();
     this.root.querySelector("[data-action='toggle-overlays']")?.classList.toggle("active", visible);
-    this.showToast(visible ? "Nation shaders visible." : "Nation shaders hidden · terrain view.");
+    this.showToast(visible ? "Satellite view · transparent nation borders." : "Terrain types view · ownership hidden.");
   }
 
   private showToast(message: string, danger = false): void {
@@ -729,18 +734,20 @@ export class GameUI {
       return;
     }
     const terrain = TERRAIN_INFO[this.world.terrain[cell] as TerrainKind];
+    const river = (this.world.riverMask?.[cell] ?? 0) > 0 ? riverNameAt(cell, this.world) : undefined;
     const ownerId = this.simulation.owner[cell];
     const owner = summary.nations[ownerId - 1];
     const buildings = summary.buildings.filter((building) => building.cell === cell);
     const encirclement = summary.encirclements.find((status) => status.cells.includes(cell));
     const fallout = this.simulation.falloutUntil[cell] > summary.tick;
     const selectedIncoming = summary.attacks.find((attack) => attack.id === this.selectedAttackId && attack.defender === summary.playerId);
-    inspector.innerHTML = `<div class="inspector-heading"><span class="owner-dot" style="--owner:${owner?.color ?? "#6c8090"}"></span><div><p class="eyebrow">${fallout ? "Fallout zone" : terrain.name}</p><h3>${owner ? escapeHtml(owner.name) : "Unclaimed territory"}</h3></div></div>
-      <div class="inspector-stats"><span><small>Attack loss</small><b>${terrain.attackLoss}×</b></span><span><small>Era</small><b>${owner?.era ?? "—"}</b></span><span><small>Land</small><b>${owner ? owner.land : "—"}</b></span></div>
+    inspector.innerHTML = `<div class="inspector-heading"><span class="owner-dot" style="--owner:${owner?.color ?? "#6c8090"}"></span><div><p class="eyebrow">${fallout ? "Fallout zone" : river ? `${escapeHtml(river)} River` : terrain.name}</p><h3>${river ? "Navigable waterway" : owner ? escapeHtml(owner.name) : "Unclaimed territory"}</h3></div></div>
+      <div class="inspector-stats"><span><small>Attack loss</small><b>${river ? "—" : `${terrain.attackLoss}×`}</b></span><span><small>Era</small><b>${owner?.era ?? "—"}</b></span><span><small>Land</small><b>${owner ? owner.land : "—"}</b></span></div>
       ${owner?.kind === "tribe" ? `<div class="status tribal">Tribal territory · early-era AI</div>` : ""}
       ${encirclement ? `<div class="status ${encirclement.state}">${encirclement.state === "active" ? "ENCIRCLED · DEFENSE 10%" : `Supply failing · ${Math.max(0, (encirclement.activationTick - summary.tick) / 10).toFixed(1)}s`}</div>` : ""}
       ${fallout ? `<div class="status fallout">Claimable at 20× losses · clears in ${Math.ceil((this.simulation.falloutUntil[cell] - summary.tick) / 10)}s</div>` : ""}
       ${terrain.name === "Ocean" ? `<div class="status ocean">Water cannot be claimed · use Fleet to land on a distant coast</div>` : ""}
+      ${river ? `<div class="status ocean">Major rivers cannot be claimed or crossed by land · use Fleet to cross or travel downstream</div>` : ""}
       ${buildings.map((building) => {
         const definition = BUILDINGS[building.type];
         const playerOwned = building.owner === summary.playerId;
@@ -756,7 +763,7 @@ export class GameUI {
         ].join("");
         return `<div class="building-line"><span>${definition.icon}</span><div><strong>${definition.name} · L${building.level}</strong><small>${building.state}${progress}${canUpgrade ? ` · upgrade ${buildingUpgradeCost(building.type, building.level).toLocaleString()} ¤` : ""}</small></div><div class="building-actions">${actions}</div></div>`;
       }).join("")}
-      ${selectedIncoming ? `<div class="front-line incoming-front"><span><strong>Incoming front ${selectedIncoming.id}</strong><small id="incoming-attack-${selectedIncoming.id}">${Math.round(selectedIncoming.troops).toLocaleString()} attacking · ${Math.round(selectedIncoming.defendingTroops ?? 0).toLocaleString()} countering</small></span><button data-action="defend-attack" data-attack-id="${selectedIncoming.id}">Defend ${Math.round(this.attackCommitment * 100)}%</button></div><div class="status countered">${selectedIncoming.countered ? "Field counterattack active · terrain defense disabled" : "Defend commits a terrain-neutral counter-force"}</div>` : ""}
+      ${selectedIncoming ? `<div class="front-line incoming-front"><span><strong>Incoming front ${selectedIncoming.id}</strong><small id="incoming-attack-${selectedIncoming.id}">${Math.round(selectedIncoming.troops).toLocaleString()} attacking · ${Math.round(selectedIncoming.defendingTroops ?? 0).toLocaleString()} countering</small></span><button data-action="defend-attack" data-attack-id="${selectedIncoming.id}">Defend ${Math.round(this.attackCommitment * 100)}%</button></div><div class="status countered">${selectedIncoming.countered ? "Field defense active · attacker losses only · terrain defense disabled" : "Assign non-casualty defensive strength; only attackers lose population"}</div>` : ""}
       ${summary.attacks.filter((attack) => attack.attacker === summary.playerId).map((attack) => `<div class="front-line"><span>Front ${attack.id}</span><b id="front-troops-${attack.id}">${compact(attack.troops)}</b><button data-action="retreat-attack" data-attack-id="${attack.id}">Retreat</button></div>`).join("")}
       ${summary.attacks.some((attack) => attack.attacker === summary.playerId) ? `<button class="stop-button" data-action="stop-attacks">Stop & retreat all attack fronts</button>` : ""}
       ${owner?.capital !== undefined && owner.capital >= 0 ? `<button class="focus-button" data-action="focus" data-cell="${owner.capital}">Focus Capital Building</button>` : ""}`;
@@ -787,7 +794,7 @@ export class GameUI {
       rows.push(`<div class="threat-row danger"><i>△</i><span><b>${escapeHtml(summary.nations[missile.owner - 1]?.name ?? "Unknown nation")}</b><small data-threat-kind="missile" data-threat-id="${missile.id}"></small></span><button class="threat-focus" data-action="focus-threat" data-cell="${missile.targetCell}" title="Focus this missile">⌖</button></div>`);
     }
     for (const fleet of outgoingFleets) {
-      rows.push(`<div class="threat-row outgoing"><i>≋</i><span><b>${fleet.retreating ? "Returning fleet" : "Your invasion fleet"}</b><small data-threat-kind="outgoing-fleet" data-threat-id="${fleet.id}"></small></span><span class="threat-actions"><button class="threat-focus" data-action="focus-threat" data-cell="${fleet.retreating ? fleet.sourceCell : fleet.targetCell}" title="Focus this fleet">⌖</button>${fleet.retreating ? "" : `<button data-action="retreat-fleet" data-expedition-id="${fleet.id}">Return</button>`}</span></div>`);
+      rows.push(`<div class="threat-row outgoing"><i>≋</i><span><b>${fleet.retreating ? "Returning fleet" : fleet.routeKind === "river" ? "Your river fleet" : "Your invasion fleet"}</b><small data-threat-kind="outgoing-fleet" data-threat-id="${fleet.id}"></small></span><span class="threat-actions"><button class="threat-focus" data-action="focus-threat" data-cell="${fleet.retreating ? fleet.sourceCell : fleet.targetCell}" title="Focus this fleet">⌖</button>${fleet.retreating ? "" : `<button data-action="retreat-fleet" data-expedition-id="${fleet.id}">Return</button>`}</span></div>`);
     }
     const newThreat = [...currentThreats].some((key) => !this.seenThreats.has(key));
     if (newThreat) this.flashThreat();
@@ -819,7 +826,8 @@ export class GameUI {
         const fleet = summary.navalExpeditions.find((expedition) => expedition.id === id);
         if (fleet) {
           const timerTick = fleet.retreating ? fleet.retreatArrivalTick : fleet.arrivalTick;
-          element.textContent = `${Math.round(fleet.committedPopulation).toLocaleString()} population · ${Math.max(0, (timerTick - summary.tick) / 10).toFixed(1)}s`;
+          const route = fleet.routeKind === "river" ? `${fleet.riverName ?? "River"} fleet` : "Ocean fleet";
+          element.textContent = `${route} · ${Math.round(fleet.committedPopulation).toLocaleString()} population · ${Math.max(0, (timerTick - summary.tick) / 10).toFixed(1)}s`;
         }
       }
     }

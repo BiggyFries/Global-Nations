@@ -3,7 +3,7 @@ import { TERRAIN_INFO } from "./game/data";
 import { GlobeRenderer } from "./game/renderer";
 import { RoomSimulation } from "./game/simulation";
 import { GameUI } from "./game/ui";
-import { createWorld, cellToLonLat } from "./game/world";
+import { createWorld, cellToLonLat, isPlayableLand, riverNameAt } from "./game/world";
 import { NETWORK_BROADCAST_TICKS, TICKS_PER_SECOND, type GameConfig, type GameSummary, TerrainKind } from "./game/types";
 
 declare global {
@@ -123,16 +123,29 @@ window.advanceTime = (ms: number): void => {
 
 window.render_game_to_text = (): string => {
   const summary = simulation.summary();
+  const selectedRiver = summary.selectedCell >= 0 ? riverNameAt(summary.selectedCell, world) : undefined;
   const selected = summary.selectedCell >= 0 ? {
     cell: summary.selectedCell,
     coordinate: cellToLonLat(summary.selectedCell, world),
-    terrain: TERRAIN_INFO[world.terrain[summary.selectedCell] as TerrainKind].name,
+    terrain: selectedRiver ? "Major River" : TERRAIN_INFO[world.terrain[summary.selectedCell] as TerrainKind].name,
+    river: selectedRiver ?? null,
+    claimable: isPlayableLand(summary.selectedCell, world),
     ownerId: simulation.owner[summary.selectedCell],
     falloutSeconds: Math.max(0, (simulation.falloutUntil[summary.selectedCell] - summary.tick) / 10),
   } : null;
   return JSON.stringify({
-    coordinateSystem: "Earth longitude -180..180 eastward; latitude -90..90 northward; simulation cells are edge-adjacent with longitude wrapping.",
+    coordinateSystem: "Earth longitude -180..180 eastward; latitude -90..90 northward; simulation cells are edge-adjacent with longitude wrapping. Major river channels are unclaimable waterways and interrupt land adjacency.",
     worldResolution: `${world.width}x${world.height}`,
+    majorRivers: {
+      count: world.rivers?.length ?? 0,
+      navigable: true,
+      unclaimableCells: world.riverMask?.reduce((count, value) => count + (value > 0 ? 1 : 0), 0) ?? 0,
+    },
+    combatRules: {
+      conventionalDefenderPopulationLoss: false,
+      attackerLossFactors: ["terrain", "defender population density", "technology", "general", "Fortress", "Capital", "encirclement", "fallout"],
+      defenderPopulationReachesZeroOnlyOnTerritorialElimination: true,
+    },
     mode: summary.mode,
     tick: summary.tick,
     paused: summary.paused,
@@ -172,10 +185,11 @@ window.render_game_to_text = (): string => {
     attackFronts: summary.attacks.map((attack) => ({ id: attack.id, attacker: attack.attacker, defender: attack.defender, targetCell: attack.targetCell, frontCell: attack.frontCell, commitment: attack.commitment, initialPopulation: attack.initialTroops, committedPopulation: Math.round(attack.troops), defendingPopulation: Math.round(attack.defendingTroops ?? 0), terrainDefenseNeutralized: Boolean(attack.countered), capturedCells: attack.capturedCells, retreating: attack.retreating, continuousCampaign: Boolean(attack.sweep) })),
     encirclements: summary.encirclements.map((status) => ({ owner: status.owner, surrounder: status.surrounder, state: status.state, secondsToActive: Math.max(0, (status.activationTick - summary.tick) / TICKS_PER_SECOND), defenseMultiplier: status.defenseMultiplier, suppliedByPort: status.suppliedByPort })),
     projectiles: summary.missiles.map((missile) => ({ id: missile.id, kind: missile.kind, owner: missile.owner, targetCell: missile.targetCell, secondsToImpact: Math.max(0, (missile.impactTick - summary.tick) / TICKS_PER_SECOND) })),
-    navalExpeditions: summary.navalExpeditions.map((expedition) => ({ id: expedition.id, owner: expedition.owner, sourceCell: expedition.sourceCell, targetCell: expedition.targetCell, committedPopulation: expedition.committedPopulation, retreating: expedition.retreating, secondsToContact: Math.max(0, ((expedition.retreating ? expedition.retreatArrivalTick : expedition.arrivalTick) - summary.tick) / TICKS_PER_SECOND) })),
+    navalExpeditions: summary.navalExpeditions.map((expedition) => ({ id: expedition.id, owner: expedition.owner, sourceCell: expedition.sourceCell, targetCell: expedition.targetCell, committedPopulation: expedition.committedPopulation, routeKind: expedition.routeKind ?? "ocean", riverName: expedition.riverName ?? null, routeCellCount: expedition.routeCells?.length ?? 0, retreating: expedition.retreating, secondsToContact: Math.max(0, ((expedition.retreating ? expedition.retreatArrivalTick : expedition.arrivalTick) - summary.tick) / TICKS_PER_SECOND) })),
     tradeShips: summary.tradeShips.map((ship) => ({ id: ship.id, owner: ship.owner, partner: ship.partner, cargo: ship.cargo, secondsToPort: Math.max(0, (ship.arrivalTick - summary.tick) / TICKS_PER_SECOND) })),
     warships: summary.warships.map((ship) => ({ id: ship.id, owner: ship.owner, health: Math.round(ship.health), state: ship.state, targetType: ship.targetType, targetId: ship.targetId })),
     ownershipShadersVisible: globe.isOwnershipVisible(),
+    viewMode: globe.isOwnershipVisible() ? "satellite-with-transparent-ownership" : "artistic-terrain-types",
     falloutCellCount: summary.falloutCells.length,
     performance: {
       simulationHz: TICKS_PER_SECOND,

@@ -1,6 +1,6 @@
 import { feature } from "topojson-client";
 import atlas from "world-atlas/land-50m.json";
-import { TerrainKind, WORLD_HEIGHT, WORLD_WIDTH, type WorldData } from "./types";
+import { TerrainKind, WORLD_HEIGHT, WORLD_WIDTH, type RiverRoute, type WorldData } from "./types";
 
 // A 3K Earth surface preserves narrow coastlines, island silhouettes, and
 // terrain relief while the deterministic ownership simulation remains light.
@@ -11,6 +11,36 @@ const VISUAL_HEIGHT = 1536;
 const FORESTS_ENABLED = false;
 
 type Geometry = { type: "Polygon" | "MultiPolygon"; coordinates: number[][][] | number[][][][] };
+type RiverDefinition = { name: string; rank: number; points: Array<[lon: number, lat: number]> };
+
+// Deliberately limited to major navigable systems. The hand-tuned centerlines
+// follow the real drainage corridors at the game's world scale, while the
+// renderer smooths them at the higher visual resolution.
+export const MAJOR_RIVERS: RiverDefinition[] = [
+  { name: "Amazon", rank: 1, points: [[-75, -4], [-70, -5], [-64, -4.2], [-58, -3.2], [-53, -2], [-49.4, -1.3]] },
+  { name: "Nile", rank: 1, points: [[30.7, -1.5], [31.3, 4], [31.5, 10], [32.5, 17], [31.5, 23], [31.2, 30.4]] },
+  { name: "Mississippi–Missouri", rank: 1, points: [[-112, 45], [-105, 47], [-98, 42], [-92, 38], [-90.5, 33], [-89.2, 29.2]] },
+  { name: "Yangtze", rank: 1, points: [[91, 33], [98, 31], [104, 29.8], [110, 30.2], [116, 30.6], [121.5, 31.2]] },
+  { name: "Yellow", rank: 2, points: [[96, 35], [102, 36], [108, 37], [111, 35], [116, 36.5], [119.2, 37.7]] },
+  { name: "Congo", rank: 1, points: [[27, -11], [25, -6], [22, -2], [18, -4], [14, -5.8], [12.3, -6.1]] },
+  { name: "Mekong", rank: 2, points: [[96, 33], [99, 27], [101, 22], [103, 18], [104.5, 13], [106, 10]] },
+  { name: "Ganges–Brahmaputra", rank: 1, points: [[77.5, 30.5], [82, 28], [86, 26], [90, 25], [90.5, 22]] },
+  { name: "Indus", rank: 2, points: [[75, 35], [73, 32], [71, 28], [69, 24], [67.5, 23.5]] },
+  { name: "Danube", rank: 2, points: [[9, 48], [14, 48], [19, 47], [23, 45.5], [27, 45], [29.6, 45.2]] },
+  { name: "Volga", rank: 2, points: [[37, 57], [42, 55], [45, 51], [48, 48], [47.5, 45.8]] },
+  { name: "Rhine", rank: 3, points: [[8.2, 47], [7.5, 49], [7, 51], [4.2, 52]] },
+  { name: "Niger", rank: 2, points: [[-10.5, 11], [-6, 13], [-2, 14], [2, 12], [5, 8], [6, 4.5]] },
+  { name: "Zambezi", rank: 2, points: [[24, -11], [27, -15], [30, -17], [34, -17.5], [36.5, -18.5]] },
+  { name: "Paraná", rank: 1, points: [[-54, -19], [-56, -24], [-58, -29], [-59, -33], [-58.2, -35]] },
+  { name: "Orinoco", rank: 2, points: [[-72, 3], [-68, 5], [-64, 7], [-60, 8], [-61.5, 9.5]] },
+  { name: "Ob–Irtysh", rank: 1, points: [[84, 48], [79, 54], [74, 60], [70, 66], [68, 72]] },
+  { name: "Yenisei", rank: 1, points: [[98, 51], [94, 57], [90, 63], [86, 69], [82, 73]] },
+  { name: "Lena", rank: 1, points: [[108, 53], [113, 59], [119, 64], [124, 69], [126, 73]] },
+  { name: "Mackenzie", rank: 2, points: [[-115, 57], [-119, 61], [-124, 65], [-130, 68], [-135, 69]] },
+  { name: "Saint Lawrence", rank: 2, points: [[-84, 46], [-78, 44], [-73, 46], [-66, 49], [-61, 49]] },
+  { name: "Murray–Darling", rank: 2, points: [[149, -33], [146, -35], [142, -35], [138, -35], [135, -34.5]] },
+  { name: "Tigris–Euphrates", rank: 3, points: [[39, 38], [42, 35], [44, 32], [47.5, 30]] },
+];
 
 function hash2(x: number, y: number, seed: number): number {
   let h = Math.imul(x + seed * 101, 374761393) ^ Math.imul(y + seed * 37, 668265263);
@@ -124,6 +154,52 @@ function drawPolygon(ctx: CanvasRenderingContext2D, polygon: number[][][], width
   }
 }
 
+function drawRiverPath(ctx: CanvasRenderingContext2D, river: RiverDefinition, width: number, height: number): void {
+  for (const offset of [-width, 0, width]) {
+    ctx.beginPath();
+    let previousX = ((river.points[0][0] + 180) / 360) * width;
+    ctx.moveTo(previousX + offset, ((90 - river.points[0][1]) / 180) * height);
+    for (let index = 1; index < river.points.length; index += 1) {
+      let x = ((river.points[index][0] + 180) / 360) * width;
+      while (x - previousX > width / 2) x -= width;
+      while (x - previousX < -width / 2) x += width;
+      ctx.lineTo(x + offset, ((90 - river.points[index][1]) / 180) * height);
+      previousX = x;
+    }
+    // Keep waterways legible without turning real rivers into ocean-scale
+    // trenches. Gameplay collision still uses the denser simulation mask.
+    ctx.lineWidth = river.rank === 1 ? 2.8 : river.rank === 2 ? 2.0 : 1.35;
+    ctx.stroke();
+  }
+}
+
+function rasterizeRiverCells(river: RiverDefinition, width: number, height: number, terrain: Uint8Array): number[] {
+  const cells: number[] = [];
+  const seen = new Set<number>();
+  for (let segment = 1; segment < river.points.length; segment += 1) {
+    const [lonA, latA] = river.points[segment - 1];
+    const [lonB, latB] = river.points[segment];
+    let xA = ((lonA + 180) / 360) * width;
+    let xB = ((lonB + 180) / 360) * width;
+    while (xB - xA > width / 2) xB -= width;
+    while (xB - xA < -width / 2) xB += width;
+    const yA = ((90 - latA) / 180) * height;
+    const yB = ((90 - latB) / 180) * height;
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(xB - xA), Math.abs(yB - yA)) * 2));
+    for (let step = 0; step <= steps; step += 1) {
+      const amount = step / steps;
+      const rawX = Math.floor(xA + (xB - xA) * amount);
+      const x = ((rawX % width) + width) % width;
+      const y = Math.max(0, Math.min(height - 1, Math.floor(yA + (yB - yA) * amount)));
+      const cell = y * width + x;
+      if (terrain[cell] === TerrainKind.Ocean || seen.has(cell)) continue;
+      seen.add(cell);
+      cells.push(cell);
+    }
+  }
+  return cells;
+}
+
 export function createWorld(seed = 42): WorldData {
   const canvas = document.createElement("canvas");
   canvas.width = VISUAL_WIDTH;
@@ -145,8 +221,20 @@ export function createWorld(seed = 42): WorldData {
     else for (const polygon of geometry.coordinates as number[][][][]) drawPolygon(ctx, polygon, VISUAL_WIDTH, VISUAL_HEIGHT);
   }
   const pixels = ctx.getImageData(0, 0, VISUAL_WIDTH, VISUAL_HEIGHT).data;
+  const riverCanvas = document.createElement("canvas");
+  riverCanvas.width = VISUAL_WIDTH;
+  riverCanvas.height = VISUAL_HEIGHT;
+  const riverContext = riverCanvas.getContext("2d", { willReadFrequently: true });
+  if (!riverContext) throw new Error("Canvas 2D is required to generate rivers");
+  riverContext.clearRect(0, 0, VISUAL_WIDTH, VISUAL_HEIGHT);
+  riverContext.strokeStyle = "#fff";
+  riverContext.lineJoin = "round";
+  riverContext.lineCap = "round";
+  for (const river of MAJOR_RIVERS) drawRiverPath(riverContext, river, VISUAL_WIDTH, VISUAL_HEIGHT);
+  const riverPixels = riverContext.getImageData(0, 0, VISUAL_WIDTH, VISUAL_HEIGHT).data;
   const visualTerrain = new Uint8Array(VISUAL_WIDTH * VISUAL_HEIGHT);
   const visualElevation = new Uint8Array(VISUAL_WIDTH * VISUAL_HEIGHT);
+  const visualRiverMask = new Uint8Array(VISUAL_WIDTH * VISUAL_HEIGHT);
   for (let y = 0; y < VISUAL_HEIGHT; y += 1) {
     const lat = 90 - ((y + 0.5) / VISUAL_HEIGHT) * 180;
     for (let x = 0; x < VISUAL_WIDTH; x += 1) {
@@ -165,6 +253,7 @@ export function createWorld(seed = 42): WorldData {
       const elevation = Math.max(0.035, Math.min(1, 0.038 + continentalRelief * 0.095 + ridge * (0.72 + reliefNoise * 0.28)));
       visualElevation[index] = Math.round(elevation * 255);
       visualTerrain[index] = classifyTerrain(lon, lat, noise, moisture, elevation);
+      if (riverPixels[index * 4 + 3] > 8) visualRiverMask[index] = riverPixels[index * 4 + 3];
     }
   }
 
@@ -203,9 +292,22 @@ export function createWorld(seed = 42): WorldData {
       landCells.push(index);
     }
   }
+  const riverMask = new Uint8Array(WORLD_WIDTH * WORLD_HEIGHT);
+  const rivers: RiverRoute[] = MAJOR_RIVERS.map((river, index) => {
+    const route: RiverRoute = {
+      id: index + 1,
+      name: river.name,
+      rank: river.rank,
+      cells: rasterizeRiverCells(river, WORLD_WIDTH, WORLD_HEIGHT, terrain),
+    };
+    for (const cell of route.cells) if (riverMask[cell] === 0) riverMask[cell] = route.id;
+    return route;
+  });
+  const playableLandCells = landCells.filter((cell) => riverMask[cell] === 0);
   return {
-    width: WORLD_WIDTH, height: WORLD_HEIGHT, terrain, elevation, landCells,
-    visualWidth: VISUAL_WIDTH, visualHeight: VISUAL_HEIGHT, visualTerrain, visualElevation,
+    width: WORLD_WIDTH, height: WORLD_HEIGHT, terrain, elevation, landCells: playableLandCells,
+    riverMask, rivers,
+    visualWidth: VISUAL_WIDTH, visualHeight: VISUAL_HEIGHT, visualTerrain, visualElevation, visualRiverMask,
   };
 }
 
@@ -228,6 +330,26 @@ export function neighbors(cell: number, world: Pick<WorldData, "width" | "height
   if (y > 0) out.push((y - 1) * world.width + x);
   if (y < world.height - 1) out.push((y + 1) * world.width + x);
   return out;
+}
+
+export function isPlayableLand(cell: number, world: Pick<WorldData, "terrain" | "riverMask">): boolean {
+  return cell >= 0 && cell < world.terrain.length
+    && world.terrain[cell] !== TerrainKind.Ocean
+    && (world.riverMask?.[cell] ?? 0) === 0;
+}
+
+export function adjacentRiverIds(cell: number, world: WorldData): number[] {
+  const ids = new Set<number>();
+  for (const next of neighbors(cell, world)) {
+    const id = world.riverMask?.[next] ?? 0;
+    if (id > 0) ids.add(id);
+  }
+  return [...ids];
+}
+
+export function riverNameAt(cell: number, world: WorldData): string | undefined {
+  const id = world.riverMask?.[cell] ?? 0;
+  return id > 0 ? world.rivers?.find((river) => river.id === id)?.name : undefined;
 }
 
 export function haversineKm(a: number, b: number, world: Pick<WorldData, "width" | "height">): number {

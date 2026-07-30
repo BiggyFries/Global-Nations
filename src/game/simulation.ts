@@ -36,7 +36,7 @@ import {
   type Warship,
   type WorldData,
 } from "./types";
-import { cellToLonLat, haversineKm, neighbors } from "./world";
+import { adjacentRiverIds, cellToLonLat, haversineKm, isPlayableLand, neighbors } from "./world";
 
 const SAVE_KEY = "global-nations-save-v2";
 const FULL_NATION_KINDS = new Set(["human", "ai"]);
@@ -328,7 +328,7 @@ export class RoomSimulation {
   canAttackByLand(ownerId: number, targetCell: number): boolean {
     return targetCell >= 0
       && targetCell < this.owner.length
-      && this.world.terrain[targetCell] !== TerrainKind.Ocean
+      && isPlayableLand(targetCell, this.world)
       && this.owner[targetCell] !== ownerId
       && this.resolveLandFrontTarget(ownerId, targetCell) >= 0;
   }
@@ -357,7 +357,7 @@ export class RoomSimulation {
    */
   private resolveLandFrontTarget(attackerId: number, clickedCell: number): number {
     if (clickedCell < 0 || clickedCell >= this.owner.length) return -1;
-    if (this.world.terrain[clickedCell] === TerrainKind.Ocean || this.owner[clickedCell] === attackerId) return -1;
+    if (!isPlayableLand(clickedCell, this.world) || this.owner[clickedCell] === attackerId) return -1;
     const targetOwner = this.owner[clickedCell];
     this.attackVisitToken = (this.attackVisitToken + 1) >>> 0;
     if (this.attackVisitToken === 0) {
@@ -372,7 +372,7 @@ export class RoomSimulation {
       if (adjacent.some((next) => this.owner[next] === attackerId)) return cell;
       for (const next of adjacent) {
         if (this.attackVisitMarks[next] === this.attackVisitToken) continue;
-        if (this.world.terrain[next] === TerrainKind.Ocean || this.owner[next] !== targetOwner) continue;
+        if (!isPlayableLand(next, this.world) || this.owner[next] !== targetOwner) continue;
         this.attackVisitMarks[next] = this.attackVisitToken;
         queue.push(next);
       }
@@ -488,7 +488,7 @@ export class RoomSimulation {
   }
 
   private isValidSpawn(cell: number, occupied: number[], minGridDistance = 8): boolean {
-    if (cell < 0 || this.world.terrain[cell] === TerrainKind.Ocean || this.world.terrain[cell] === TerrainKind.Snow) return false;
+    if (!isPlayableLand(cell, this.world) || this.world.terrain[cell] === TerrainKind.Snow) return false;
     return occupied.every((other) => wrappedDistanceSquared(cell, other, this.world) >= minGridDistance * minGridDistance);
   }
 
@@ -506,7 +506,7 @@ export class RoomSimulation {
     const seen = new Set<number>();
     while (queue.length) {
       const [current, distance] = queue.shift()!;
-      if (seen.has(current) || this.world.terrain[current] === TerrainKind.Ocean || this.owner[current] !== 0) continue;
+      if (seen.has(current) || !isPlayableLand(current, this.world) || this.owner[current] !== 0) continue;
       seen.add(current);
       this.setOwner(current, nation.id);
       if (distance < radius) for (const next of neighbors(current, this.world)) queue.push([next, distance + 1]);
@@ -578,7 +578,7 @@ export class RoomSimulation {
     const defenderId = this.owner[targetCell];
     if (!attacker || !attacker.alive) return this.fail("Your nation cannot issue orders right now.");
     if (defenderId === attackerId) return this.fail("That territory already belongs to your nation.");
-    if (this.world.terrain[targetCell] === TerrainKind.Ocean) return this.fail("Water cannot be claimed. Right-click coastal land to send a fleet.");
+    if (!isPlayableLand(targetCell, this.world)) return this.fail("Water cannot be claimed. Use a fleet to cross or travel along a river.");
     const frontCell = this.resolveLandFrontTarget(attackerId, targetCell);
     if (frontCell < 0) return this.fail("No connected land route reaches that territory. Target a coast with Fleet instead.");
     const fraction = Math.max(0.01, Math.min(0.99, commitment));
@@ -607,7 +607,7 @@ export class RoomSimulation {
     const defenderId = this.owner[clickedCell];
     if (!attacker?.alive) return this.fail("Your nation cannot issue orders right now.");
     if (defenderId === attackerId) return this.fail("That territory already belongs to your nation.");
-    if (this.world.terrain[clickedCell] === TerrainKind.Ocean) return this.fail("All-front campaigns require land.");
+    if (!isPlayableLand(clickedCell, this.world)) return this.fail("All-front campaigns require connected land.");
     const borderCells = this.connectedCampaignBorderCells(attackerId, clickedCell);
     if (!borderCells.length) return this.fail("Your nation does not share a connected land border with that target.");
 
@@ -662,7 +662,7 @@ export class RoomSimulation {
       if (adjacent.some((next) => this.owner[next] === attackerId)) border.push(cell);
       for (const next of adjacent) {
         if (this.attackVisitMarks[next] === this.attackVisitToken) continue;
-        if (this.world.terrain[next] === TerrainKind.Ocean || this.owner[next] !== targetOwner) continue;
+        if (!isPlayableLand(next, this.world) || this.owner[next] !== targetOwner) continue;
         this.attackVisitMarks[next] = this.attackVisitToken;
         queue.push(next);
       }
@@ -675,8 +675,6 @@ export class RoomSimulation {
     attack.active = false;
     const attacker = this.nation(attack.attacker);
     if (attacker?.alive && attack.troops > 0) attacker.population += attack.troops * returnRate;
-    const defender = this.nation(attack.defender);
-    if (defender?.alive && (attack.defendingTroops ?? 0) > 0) defender.population += attack.defendingTroops ?? 0;
     attack.troops = 0;
     attack.defendingTroops = 0;
   }
@@ -686,15 +684,13 @@ export class RoomSimulation {
     const defender = this.nation(ownerId);
     if (!attack || !defender?.alive) return this.fail("That incoming attack is no longer active.");
     const fraction = Math.max(0.01, Math.min(0.99, commitment));
-    const troops = Math.min(
-      Math.max(0, Math.floor(defender.population - MIN_NATION_POPULATION)),
-      Math.max(1, Math.floor(defender.population * fraction)),
+    const troops = Math.max(1, Math.floor(defender.population * fraction));
+    attack.defendingTroops = Math.min(
+      Math.floor(defender.population),
+      Math.max(attack.defendingTroops ?? 0, troops),
     );
-    if (troops < 1) return this.fail(`Leave at least ${MIN_NATION_POPULATION} people behind.`);
-    defender.population = Math.max(MIN_NATION_POPULATION, defender.population - troops);
-    attack.defendingTroops = (attack.defendingTroops ?? 0) + troops;
     attack.countered = true;
-    this.addEvent("warn", `${defender.name} committed ${troops.toLocaleString()} population to counter front ${attack.id}.`);
+    this.addEvent("warn", `${defender.name} assigned ${troops.toLocaleString()} defensive strength to counter front ${attack.id}.`);
     return true;
   }
 
@@ -720,35 +716,95 @@ export class RoomSimulation {
   }
 
   private isCoastalLand(cell: number): boolean {
-    return this.world.terrain[cell] !== TerrainKind.Ocean
+    return isPlayableLand(cell, this.world)
       && neighbors(cell, this.world).some((next) => this.world.terrain[next] === TerrainKind.Ocean);
+  }
+
+  private isRiverbank(cell: number): boolean {
+    return isPlayableLand(cell, this.world) && adjacentRiverIds(cell, this.world).length > 0;
+  }
+
+  private riverFleetRoute(ownerId: number, targetCell: number): { sourceCell: number; routeCells: number[]; riverName: string; distance: number } | undefined {
+    const targetRiverIds = adjacentRiverIds(targetCell, this.world);
+    if (!targetRiverIds.length || !this.world.rivers?.length) return undefined;
+    let best: { sourceCell: number; routeCells: number[]; riverName: string; distance: number } | undefined;
+    for (const riverId of targetRiverIds) {
+      const river = this.world.rivers.find((candidate) => candidate.id === riverId);
+      if (!river?.cells.length) continue;
+      const indexByCell = new Map(river.cells.map((cell, index) => [cell, index]));
+      const targetIndices = neighbors(targetCell, this.world)
+        .filter((cell) => this.world.riverMask?.[cell] === riverId)
+        .map((cell) => indexByCell.get(cell))
+        .filter((index): index is number => index !== undefined);
+      if (!targetIndices.length) continue;
+      for (const sourceCell of this.world.landCells) {
+        if (sourceCell === targetCell || this.owner[sourceCell] !== ownerId) continue;
+        const sourceIndices = neighbors(sourceCell, this.world)
+          .filter((cell) => this.world.riverMask?.[cell] === riverId)
+          .map((cell) => indexByCell.get(cell))
+          .filter((index): index is number => index !== undefined);
+        for (const sourceIndex of sourceIndices) {
+          for (const targetIndex of targetIndices) {
+            const start = Math.min(sourceIndex, targetIndex);
+            const end = Math.max(sourceIndex, targetIndex);
+            const channel = sourceIndex <= targetIndex
+              ? river.cells.slice(start, end + 1)
+              : river.cells.slice(start, end + 1).reverse();
+            const routeCells = [sourceCell, ...channel, targetCell];
+            let distance = 0;
+            for (let index = 1; index < routeCells.length; index += 1) {
+              distance += haversineKm(routeCells[index - 1], routeCells[index], this.world);
+            }
+            if (!best || distance < best.distance) best = { sourceCell, routeCells, riverName: river.name, distance };
+          }
+        }
+      }
+    }
+    return best;
   }
 
   private createNavalExpedition(ownerId: number, targetCell: number, commitment: number): boolean {
     const nation = this.nation(ownerId);
     if (!nation?.alive) return this.fail("Your nation cannot launch a fleet right now.");
-    if (this.world.terrain[targetCell] === TerrainKind.Ocean) return this.fail("Fleets must target coastal land, not water.");
+    if (!isPlayableLand(targetCell, this.world)) return this.fail("Fleets target land on the far bank, not the water channel itself.");
     if (this.owner[targetCell] === ownerId) return this.fail("That coast already belongs to your nation.");
-    if (!this.isCoastalLand(targetCell)) {
-      if (ownerId === this.playerId) this.addEvent("warn", "Naval expeditions must target coastal land.");
-      return this.fail("Naval expeditions must target coastal land.");
+    const riverRoute = this.riverFleetRoute(ownerId, targetCell);
+    const coastalTarget = this.isCoastalLand(targetCell);
+    if (!coastalTarget && !riverRoute) {
+      if (ownerId === this.playerId) this.addEvent("warn", "Fleets require a coast or a major river connected to your territory.");
+      return this.fail("Reach the same major riverbank or target coastal land.");
     }
     const portCells = this.buildings
       .filter((building) => building.owner === ownerId && building.type === "port" && building.state === "completed" && building.integrity > 0)
       .map((building) => building.cell);
-    const coastalCells = this.world.landCells.filter((cell) => this.owner[cell] === ownerId && this.isCoastalLand(cell));
-    const sources = portCells.length ? portCells : coastalCells;
-    if (!sources.length) {
-      if (ownerId === this.playerId) this.addEvent("warn", "Reach a coastline or complete a Port before launching a fleet.");
-      return this.fail("Reach a coastline or complete a Port before launching a fleet.");
+    let sourceCell: number;
+    let distance: number;
+    let routeKind: "ocean" | "river";
+    let routeCells: number[] | undefined;
+    let riverName: string | undefined;
+    if (riverRoute) {
+      sourceCell = riverRoute.sourceCell;
+      distance = riverRoute.distance;
+      routeKind = "river";
+      routeCells = riverRoute.routeCells;
+      riverName = riverRoute.riverName;
+    } else {
+      const coastalCells = this.world.landCells.filter((cell) => this.owner[cell] === ownerId && this.isCoastalLand(cell));
+      const coastalPorts = portCells.filter((cell) => this.isCoastalLand(cell));
+      const sources = coastalPorts.length ? coastalPorts : coastalCells;
+      if (!sources.length) {
+        if (ownerId === this.playerId) this.addEvent("warn", "Reach a coastline or complete a coastal Port before launching an ocean fleet.");
+        return this.fail("Reach a coastline or complete a coastal Port before launching an ocean fleet.");
+      }
+      sources.sort((a, b) => haversineKm(a, targetCell, this.world) - haversineKm(b, targetCell, this.world));
+      sourceCell = sources[0];
+      distance = haversineKm(sourceCell, targetCell, this.world);
+      routeKind = "ocean";
     }
-    sources.sort((a, b) => haversineKm(a, targetCell, this.world) - haversineKm(b, targetCell, this.world));
-    const sourceCell = sources[0];
-    const distance = haversineKm(sourceCell, targetCell, this.world);
     const rangeByEra = [5000, 8500, 13000, 21000, 21000][ERA_ORDER.indexOf(nation.era)];
     if (distance > rangeByEra) {
-      if (ownerId === this.playerId) this.addEvent("warn", `That coast is beyond the ${Math.round(rangeByEra).toLocaleString()} km fleet range.`);
-      return this.fail(`That coast is beyond the ${Math.round(rangeByEra).toLocaleString()} km fleet range.`);
+      if (ownerId === this.playerId) this.addEvent("warn", `That route is beyond the ${Math.round(rangeByEra).toLocaleString()} km fleet range.`);
+      return this.fail(`That route is beyond the ${Math.round(rangeByEra).toLocaleString()} km fleet range.`);
     }
     const fraction = Math.max(0.01, Math.min(0.99, commitment));
     const committedPopulation = Math.min(
@@ -758,13 +814,21 @@ export class RoomSimulation {
     if (committedPopulation < 1) return this.fail(`Leave at least ${MIN_NATION_POPULATION} people at home.`);
     nation.population = Math.max(MIN_NATION_POPULATION, nation.population - committedPopulation);
     const portSpeed = portCells.includes(sourceCell) ? 0.72 : 1;
-    const travelSeconds = Math.max(8, Math.min(32, distance / 430)) * portSpeed;
+    const travelSeconds = (routeKind === "river"
+      ? Math.max(4, Math.min(26, distance / 260))
+      : Math.max(8, Math.min(32, distance / 430))) * portSpeed;
     this.navalExpeditions.push({
       id: this.nextNavalId++, owner: ownerId, sourceCell, targetCell, commitment: fraction,
       committedPopulation, launchTick: this.tick, arrivalTick: this.tick + Math.round(travelSeconds * TICKS_PER_SECOND),
       active: true, resolved: false, retreating: false, retreatStartTick: 0, retreatArrivalTick: 0, retreatStartProgress: 0,
+      routeKind, routeCells, riverName,
     });
-    this.addEvent(ownerId === this.playerId ? "warn" : "info", `${nation.name} launched a fleet carrying ${Math.round(committedPopulation).toLocaleString()} population.`);
+    this.addEvent(
+      ownerId === this.playerId ? "warn" : "info",
+      routeKind === "river"
+        ? `${nation.name} launched a river fleet on the ${riverName} carrying ${Math.round(committedPopulation).toLocaleString()} population.`
+        : `${nation.name} launched an ocean fleet carrying ${Math.round(committedPopulation).toLocaleString()} population.`,
+    );
     if (ownerId !== this.playerId && this.owner[targetCell] === this.playerId) {
       this.addEvent("danger", `${nation.name} sent a fleet carrying ${Math.round(committedPopulation).toLocaleString()} population toward your coast.`, "combat");
     }
@@ -801,7 +865,7 @@ export class RoomSimulation {
       expedition.resolved = true;
       const attacker = this.nation(expedition.owner);
       if (!attacker?.alive) continue;
-      if (this.world.terrain[expedition.targetCell] === TerrainKind.Ocean) {
+      if (!isPlayableLand(expedition.targetCell, this.world)) {
         attacker.population += expedition.committedPopulation * 0.7;
         this.addEvent("warn", `${attacker.name}'s fleet aborted its landing.`);
         continue;
@@ -823,10 +887,9 @@ export class RoomSimulation {
       const success = defenderId === 0 || landingPower > defensePower * (0.84 + this.random.next() * 0.32);
       const attackerLosses = Math.min(expedition.committedPopulation * 0.95, Math.max(expedition.committedPopulation * 0.08 * terrain.attackLoss * falloutMultiplier, defensePower * 0.32));
       const survivors = Math.max(0, expedition.committedPopulation - attackerLosses);
-      if (defender) defender.population = Math.max(MIN_NATION_POPULATION, defender.population - landingPower * 0.12);
       if (success) {
         this.captureCell(expedition.targetCell, attacker.id);
-        const onward = neighbors(expedition.targetCell, this.world).find((cell) => this.world.terrain[cell] !== TerrainKind.Ocean && this.owner[cell] !== attacker.id);
+        const onward = neighbors(expedition.targetCell, this.world).find((cell) => isPlayableLand(cell, this.world) && this.owner[cell] !== attacker.id);
         if (onward !== undefined && survivors >= 1) this.createAttack(attacker.id, onward, expedition.commitment, survivors);
         else attacker.population += survivors;
         attacker.generalXp += defender ? 7 : 2;
@@ -868,7 +931,7 @@ export class RoomSimulation {
             [attack.frontCell, ...neighbors(attack.frontCell, this.world).filter((cell) => this.owner[cell] === attacker.id)]
               .flatMap((origin) => neighbors(origin, this.world)),
           )]
-            .filter((cell) => this.owner[cell] === attack.defender && this.world.terrain[cell] !== TerrainKind.Ocean)
+            .filter((cell) => this.owner[cell] === attack.defender && isPlayableLand(cell, this.world))
             .sort((a, b) => wrappedDistanceSquared(a, attack.targetCell, this.world) - wrappedDistanceSquared(b, attack.targetCell, this.world));
         if (!candidates.length && attack.sweep) {
           this.rebuildFrontierIndex();
@@ -887,7 +950,6 @@ export class RoomSimulation {
         const target = candidates[0];
         const terrain = TERRAIN_INFO[this.world.terrain[target] as TerrainKind];
         const falloutMultiplier = this.falloutUntil[target] > this.tick ? 20 : 1;
-        const attackTech = 1 + ERA_ORDER.indexOf(attacker.era) * 0.14 + (attacker.generalLevel - 1) * 0.025;
         let normalDefense = 0;
         if (defender) {
           const localFortress = this.buildings.find((building) => building.owner === defender.id && building.type === "fortress" && building.state === "completed" && haversineKm(building.cell, target, this.world) < 450);
@@ -909,14 +971,7 @@ export class RoomSimulation {
             sustainedAttrition + normalDefense * 0.32 * defensiveTerrain * falloutMultiplier,
           ),
         );
-        const defenderLoss = defender
-          ? Math.min(
-            Math.max(0, defender.population - MIN_NATION_POPULATION),
-            Math.max(2, attack.troops * attackTech * 0.0085 / Math.max(1, attack.countered ? 1 : terrain.attackLoss)),
-          )
-          : 0;
         attack.troops = Math.max(0, attack.troops - attackerLoss);
-        if (defender) defender.population = Math.max(MIN_NATION_POPULATION, defender.population - defenderLoss);
         if (attack.troops >= 1) {
           this.captureCell(target, attacker.id);
           attack.frontCell = target;
@@ -931,7 +986,7 @@ export class RoomSimulation {
   }
 
   private captureCell(cell: number, newOwner: number): void {
-    if (this.world.terrain[cell] === TerrainKind.Ocean) return;
+    if (!isPlayableLand(cell, this.world)) return;
     const oldOwner = this.owner[cell];
     if (oldOwner === newOwner) return;
     this.setOwner(cell, newOwner);
@@ -974,7 +1029,7 @@ export class RoomSimulation {
     const definition = BUILDINGS[type];
     if (!nation?.alive) return this.fail("Your nation cannot construct buildings right now.");
     if (type === "capital") return this.fail("Capitals are founded only at the starting location.");
-    if (this.world.terrain[cell] === TerrainKind.Ocean) return this.fail("Structures must be placed on land.");
+    if (!isPlayableLand(cell, this.world)) return this.fail("Structures must be placed on dry playable land.");
     if (this.owner[cell] !== ownerId) return this.fail("Select land owned by your nation.");
     if (this.falloutUntil[cell] > this.tick) return this.fail("Construction is blocked by fallout.");
     if (this.buildings.some((building) => building.cell === cell && building.integrity > 0)) return this.fail("That territory already contains a structure.");
@@ -1265,7 +1320,7 @@ export class RoomSimulation {
   private launchMissile(ownerId: number, targetCell: number, kind: Exclude<MissileKind, "interceptor" | "warhead">): boolean {
     const nation = this.nation(ownerId);
     const targetOwner = this.owner[targetCell];
-    if (!nation || targetOwner === ownerId || this.world.terrain[targetCell] === TerrainKind.Ocean) return false;
+    if (!nation || targetOwner === ownerId || !isPlayableLand(targetCell, this.world)) return false;
     const silo = this.buildings.find((building) => building.owner === ownerId && building.type === "silo" && building.state === "completed" && building.cooldownUntil <= this.tick);
     if (!silo || ERA_ORDER.indexOf(nation.era) < ERA_ORDER.indexOf("Modern")) return false;
     const costs = { atomic: 6000, hydrogen: 12000, mirv: 21000 } as const;
@@ -1355,7 +1410,7 @@ export class RoomSimulation {
       const tx = (x + dx + this.world.width) % this.world.width;
       const ty = Math.max(0, Math.min(this.world.height - 1, y + dy));
       let target = ty * this.world.width + tx;
-      if (this.world.terrain[target] === TerrainKind.Ocean) target = missile.targetCell;
+      if (!isPlayableLand(target, this.world)) target = missile.targetCell;
       this.missiles.push({
         id: this.nextMissileId++, kind: "warhead", owner: missile.owner, sourceBuilding: missile.sourceBuilding,
         sourceCell: missile.sourceCell, targetCell: target, launchTick: this.tick,
@@ -1380,7 +1435,7 @@ export class RoomSimulation {
       for (let dx = -xRadius; dx <= xRadius; dx += 1) {
         const x = (centerX + dx + this.world.width) % this.world.width;
         const cell = y * this.world.width + x;
-        if (this.world.terrain[cell] !== TerrainKind.Ocean && haversineKm(cell, centerCell, this.world) <= radiusKm) cells.push(cell);
+        if (isPlayableLand(cell, this.world) && haversineKm(cell, centerCell, this.world) <= radiusKm) cells.push(cell);
       }
     }
     return cells;
@@ -1555,6 +1610,7 @@ export class RoomSimulation {
       const targetOwner = this.owner[cell];
       const adjacentOwners = new Set<number>();
       for (const next of neighbors(cell, this.world)) {
+        if (!isPlayableLand(next, this.world)) continue;
         const ownerId = this.owner[next];
         if (ownerId !== targetOwner) adjacentOwners.add(ownerId);
       }
@@ -1654,7 +1710,7 @@ export class RoomSimulation {
         component.push(cell);
         if (operationalPorts.has(`${victimId}:${cell}`)) hasCompletedPort = true;
         for (const next of neighbors(cell, this.world)) {
-          if (this.world.terrain[next] === TerrainKind.Ocean) continue;
+          if (!isPlayableLand(next, this.world)) continue;
           if (this.falloutUntil[next] > this.tick) {
             boundaryOwners.add(-1);
             continue;
@@ -1780,7 +1836,15 @@ export class RoomSimulation {
         ]),
       naval: this.navalExpeditions
         .filter((fleet) => fleet.active && !fleet.resolved)
-        .map((fleet) => [fleet.id, fleet.owner, fleet.targetCell, Math.round(fleet.committedPopulation), fleet.retreating ? fleet.retreatArrivalTick : fleet.arrivalTick]),
+        .map((fleet) => [
+          fleet.id,
+          fleet.owner,
+          fleet.sourceCell,
+          fleet.targetCell,
+          Math.round(fleet.committedPopulation),
+          fleet.retreating ? fleet.retreatArrivalTick : fleet.arrivalTick,
+          fleet.routeKind === "river" ? 1 : 0,
+        ]),
       missiles: this.missiles
         .filter((missile) => !missile.resolved)
         .map((missile) => [missile.id, missile.kind, missile.owner, missile.targetCell, missile.launchTick, missile.impactTick]),
@@ -1820,6 +1884,8 @@ export class RoomSimulation {
     for (const expedition of this.navalExpeditions) {
       mix(expedition.id); mix(expedition.owner); mix(expedition.sourceCell); mix(expedition.targetCell);
       mix(expedition.committedPopulation); mix(expedition.arrivalTick); mix(expedition.active ? 1 : 0); mix(expedition.retreating ? 1 : 0);
+      mix(expedition.routeKind === "river" ? 1 : 0);
+      for (const cell of expedition.routeCells ?? []) mix(cell);
     }
     for (const ship of this.tradeShips) {
       mix(ship.id); mix(ship.owner); mix(ship.partner); mix(ship.arrivalTick); mix(ship.active ? 1 : 0);
@@ -1891,7 +1957,7 @@ export class RoomSimulation {
       this.config = save.config;
       this.tick = save.tick;
       this.owner.set(decodedOwner);
-      for (let cell = 0; cell < this.owner.length; cell += 1) if (this.world.terrain[cell] === TerrainKind.Ocean) this.owner[cell] = 0;
+      for (let cell = 0; cell < this.owner.length; cell += 1) if (!isPlayableLand(cell, this.world)) this.owner[cell] = 0;
       this.falloutUntil.fill(0);
       if (save.version === 2 && save.falloutUntil?.length === this.falloutUntil.length) {
         this.falloutUntil.set(save.falloutUntil);
@@ -1931,6 +1997,7 @@ export class RoomSimulation {
       this.navalExpeditions.splice(0, this.navalExpeditions.length, ...(save.navalExpeditions ?? []).map((fleet) => ({
         ...fleet, retreating: fleet.retreating ?? false, retreatStartTick: fleet.retreatStartTick ?? 0,
         retreatArrivalTick: fleet.retreatArrivalTick ?? 0, retreatStartProgress: fleet.retreatStartProgress ?? 0,
+        routeKind: fleet.routeKind ?? "ocean",
       })));
       this.tradeShips.splice(0, this.tradeShips.length, ...(save.tradeShips ?? []));
       this.warships.splice(0, this.warships.length, ...(save.warships ?? []));
