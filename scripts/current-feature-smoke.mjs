@@ -17,7 +17,9 @@ await first.goto(baseURL, { waitUntil: "networkidle" });
 await first.evaluate(() => { document.querySelector("#dev-mode").checked = true; });
 await first.locator('[data-action="open-friends"]').click();
 await first.locator('[data-action="host-friends"]').click();
-await first.waitForFunction(() => document.querySelector("#friend-status strong")?.textContent?.startsWith("Room "));
+await first.waitForFunction(() => document.querySelector("#friend-status strong")?.textContent?.startsWith("Room "), undefined, { timeout: 12_000 }).catch(async () => {
+  throw new Error(`Friend host connection failed: ${JSON.stringify({ status: await first.locator("#friend-status").textContent(), errors })}`);
+});
 const roomCode = (await first.locator("#friend-status strong").textContent()).replace("Room ", "").trim();
 
 await second.goto(baseURL, { waitUntil: "networkidle" });
@@ -112,7 +114,16 @@ if (setup.coastal !== undefined) {
   await first.mouse.click(sourcePoint.x, sourcePoint.y);
   const destination = await first.evaluate((source) => {
     const { simulation } = window.__globalNations;
-    return [source - 1, source + 1, source - simulation.world.width, source + simulation.world.width].find((cell) => cell >= 0 && cell < simulation.world.terrain.length && simulation.world.terrain[cell] === 0);
+    const sx = source % simulation.world.width;
+    const sy = Math.floor(source / simulation.world.width);
+    for (let cell = 0; cell < simulation.world.terrain.length; cell += 1) {
+      if (simulation.world.terrain[cell] !== 0) continue;
+      const x = cell % simulation.world.width;
+      const y = Math.floor(cell / simulation.world.width);
+      const distance = Math.hypot(Math.min(Math.abs(x - sx), simulation.world.width - Math.abs(x - sx)), y - sy);
+      if (distance >= 7 && distance <= 14) return cell;
+    }
+    return undefined;
   }, setup.coastal);
   if (destination !== undefined) {
     const destinationPoint = await first.evaluate((cell) => window.__globalNations.globe.screenPositionForCell(cell), destination);
