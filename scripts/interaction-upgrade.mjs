@@ -534,8 +534,8 @@ await page.screenshot({ path: shot("river-fleet-satellite.png") });
 await page.keyboard.press("Space");
 await page.waitForTimeout(250);
 const terrainModeState = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
-if (terrainModeState.viewMode !== "artistic-terrain-types" || terrainModeState.ownershipShadersVisible) {
-  throw new Error(`Terrain-type view toggle failed: ${JSON.stringify(terrainModeState.viewMode)}`);
+if (terrainModeState.viewMode !== "strategic-review" || terrainModeState.ownershipShadersVisible) {
+  throw new Error(`Strategic Review toggle failed: ${JSON.stringify(terrainModeState.viewMode)}`);
 }
 await page.screenshot({ path: shot("river-terrain-types.png") });
 await page.keyboard.press("Space");

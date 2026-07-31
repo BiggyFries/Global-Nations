@@ -18,6 +18,10 @@ export default defineConfig({
           not_found_handling: "single-page-application",
           run_worker_first: true,
         },
+        durable_objects: {
+          bindings: [{ name: "FRIEND_ROOMS", class_name: "FriendRoom" }],
+        },
+        migrations: [{ tag: "friend-rooms-v1", new_sqlite_classes: ["FriendRoom"] }],
       },
     }),
   ],

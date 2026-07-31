@@ -9,6 +9,7 @@ function nation(id: number, kind: Nation["kind"], name: string): Nation {
     capital: -1, population: 10000, maxPopulation: 12000, money: 5000, research: 100, totalResearch: 100,
     era: "Ancient", techs: [], generalXp: 0, generalLevel: 1, personality: "defensive", difficulty: "standard",
     land: 1, alive: true, disconnected: false, aiNextTick: 0, attackCooldown: 0, allies: [], tradePartners: [], marsProgress: 0,
+    stats: { landCaptured: 0, peakLand: 1, moneyEarned: 0, piracyStolen: 0, researchGenerated: 0, warshipsBuilt: 0, tradeVoyages: 0, nukesLaunched: 0, missilesIntercepted: 0, capitalsCaptured: 0, buildingsCompleted: 0 },
   };
 }
 
@@ -872,6 +873,8 @@ describe("population growth", () => {
     highNation.population = 9000;
     low.nations.push(lowNation);
     high.nations.push(highNation);
+    low.buildings.push({ id: 1, type: "capital", owner: 1, cell: 1, state: "completed", progress: 1, buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 0, capitalPopulationGrantedOwner: 1 });
+    high.buildings.push({ id: 1, type: "capital", owner: 1, cell: 1, state: "completed", progress: 1, buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 0, capitalPopulationGrantedOwner: 1 });
     low.mode = "playing";
     high.mode = "playing";
 
@@ -933,5 +936,217 @@ describe("terrain, economy, and construction rules", () => {
     expect(treasury.populationTaxes).toBeGreaterThan(0);
     expect(treasury.trading).toBeGreaterThan(0);
     expect(treasury.piracyEstimate).toBeGreaterThan(0);
+  });
+});
+
+describe("persistent ships, Capitals, strategic defense, and queued construction", () => {
+  it("uses repaired Capitals for population capacity and grants their population once", () => {
+    const simulation = new RoomSimulation(landWorld(8, 4));
+    const player = nation(1, "human", "Capital Restorer");
+    player.money = 10_000;
+    player.population = 2_000;
+    simulation.nations.push(player);
+    simulation.mode = "playing";
+    simulation.owner[1] = player.id;
+    simulation.buildings.push({ id: 1, type: "capital", owner: 1, cell: 1, state: "damaged", progress: 0, buildTicks: 1, integrity: 40, level: 1, wonder: false, cooldownUntil: 0 });
+    expect(simulation.populationBreakdown(1).capitals).toBe(0);
+    expect(simulation.command({ type: "repair", buildingId: 1 })).toBe(true);
+    simulation.step(simulation.buildings[0].buildTicks);
+    expect(simulation.populationBreakdown(1).capitals).toBe(7600);
+    expect(player.population).toBeGreaterThanOrEqual(9_600);
+    simulation.step(1);
+    expect(simulation.buildings[0].capitalPopulationGrantedOwner).toBe(1);
+  });
+
+  it("reduces population and land taxes to one percent of their former rates", () => {
+    const simulation = new RoomSimulation(landWorld(10, 4));
+    const player = nation(1, "human", "Low Tax Nation");
+    player.population = 10_000;
+    player.land = 10;
+    simulation.nations.push(player);
+    const income = simulation.treasuryBreakdown(1);
+    expect(income.populationTaxes).toBeCloseTo(0.072, 4);
+    expect(income.landAndMarkets).toBeCloseTo(0.172, 4);
+  });
+
+  it("keeps trade vessels looping and pays the enlarged Port cargo on every arrival", () => {
+    const simulation = new RoomSimulation(landWorld(10, 4));
+    const a = nation(1, "human", "Trader A");
+    const b = nation(2, "ai", "Trader B");
+    a.tradePartners = [2];
+    b.tradePartners = [1];
+    simulation.nations.push(a, b);
+    simulation.mode = "playing";
+    simulation.buildings.push(
+      { id: 1, type: "port", owner: 1, cell: 1, state: "completed", progress: 1, buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 9999 },
+      { id: 2, type: "port", owner: 2, cell: 8, state: "completed", progress: 1, buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 9999 },
+    );
+    simulation.tradeShips.push({ id: 1, owner: 1, partner: 2, sourcePort: 1, targetPort: 2, sourceCell: 1, targetCell: 8, launchTick: 0, arrivalTick: 1, cargo: 900, active: true });
+    const before = a.money;
+    simulation.step(1);
+    expect(simulation.tradeShips[0].active).toBe(true);
+    expect(simulation.tradeShips[0].sourcePort).toBe(2);
+    expect(a.money).toBeGreaterThanOrEqual(before + 900);
+    expect(a.stats.tradeVoyages).toBe(1);
+  });
+
+  it("moves selected Warships to persistent patrol positions", () => {
+    const world = landWorld(10, 4);
+    world.terrain[2] = TerrainKind.Ocean;
+    world.terrain[7] = TerrainKind.Ocean;
+    world.landCells = world.landCells.filter((cell) => world.terrain[cell] !== TerrainKind.Ocean);
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Admiralty");
+    simulation.nations.push(player);
+    simulation.mode = "playing";
+    simulation.warships.push({ id: 1, owner: 1, portId: 1, cell: 2, health: 100, maxHealth: 100, state: "patrol", lastFireTick: 0, active: true });
+    expect(simulation.command({ type: "move_warship", warshipId: 1, cell: 7 })).toBe(true);
+    expect(simulation.warships[0].state).toBe("moving");
+    simulation.step((simulation.warships[0].moveArrivalTick ?? 0) + 1);
+    expect(simulation.warships[0].cell).toBe(7);
+    expect(simulation.warships[0].state).toBe("patrol");
+    expect(simulation.warships[0].active).toBe(true);
+  });
+
+  it("queues repeated upgrade clicks and completes every paid level", () => {
+    const simulation = new RoomSimulation(landWorld(8, 4));
+    const player = nation(1, "human", "Builder");
+    player.money = 100_000;
+    simulation.nations.push(player);
+    simulation.mode = "playing";
+    simulation.buildings.push({ id: 1, type: "city", owner: 1, cell: 1, state: "completed", progress: 1, buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 0 });
+    expect(simulation.command({ type: "upgrade_building", buildingId: 1 })).toBe(true);
+    expect(simulation.command({ type: "upgrade_building", buildingId: 1 })).toBe(true);
+    expect(simulation.command({ type: "upgrade_building", buildingId: 1 })).toBe(true);
+    expect(simulation.buildings[0].queuedUpgrades).toBe(2);
+    simulation.step(simulation.buildings[0].buildTicks * 3 + 2);
+    expect(simulation.buildings[0].level).toBe(4);
+    expect(simulation.buildings[0].state).toBe("completed");
+  });
+
+  it("keeps a nuclear missile alive until the SAM physically reaches its contact tick", () => {
+    const simulation = new RoomSimulation(landWorld(12, 5));
+    const attacker = nation(1, "human", "Launcher");
+    const defender = nation(2, "ai", "Shield");
+    defender.era = "Modern";
+    simulation.nations.push(attacker, defender);
+    simulation.mode = "playing";
+    simulation.owner[20] = 2;
+    simulation.buildings.push({ id: 1, type: "sam", owner: 2, cell: 20, state: "completed", progress: 1, buildTicks: 1, integrity: 100, level: 1, wonder: false, cooldownUntil: 0 });
+    simulation.missiles.push({ id: 1, kind: "atomic", owner: 1, sourceBuilding: 2, sourceCell: 2, targetCell: 20, launchTick: 0, impactTick: 40, splitTick: 0, intercepted: false, resolved: false });
+    simulation.step(1);
+    const interceptor = simulation.missiles.find((missile) => missile.kind === "interceptor")!;
+    expect(interceptor).toBeTruthy();
+    simulation.step(interceptor.impactTick - simulation.tick - 1);
+    expect(simulation.missiles[0].resolved).toBe(false);
+    expect(simulation.missiles[0].intercepted).toBe(false);
+    simulation.step(1);
+    expect(simulation.missiles[0].interceptedTick).toBe(interceptor.impactTick);
+    expect(simulation.missiles[0].resolved).toBe(false);
+    simulation.step(TICKS_PER_SECOND);
+    expect(simulation.missiles[0].resolved).toBe(true);
+    expect(defender.stats.missilesIntercepted).toBe(1);
+  });
+
+  it("starts friend matches with multiple human nations and applies remote commands as their owner", () => {
+    const simulation = new RoomSimulation(landWorld(40, 20));
+    const config = { seed: 42, aiCount: 2, tribeCount: 0, difficulty: "beginner" as const, tutorial: false, playerName: "Host", playerColor: "#48a8ff", devMode: true };
+    simulation.startFriendMatch(config, [{ name: "Host", color: "#48a8ff" }, { name: "Guest", color: "#ff596d" }], 1);
+    const before = simulation.nations[1].money;
+    expect(simulation.nations[0].kind).toBe("human");
+    expect(simulation.nations[1].kind).toBe("human");
+    expect(simulation.executeRemoteCommand(2, { type: "dev_resources" })).toBe(true);
+    expect(simulation.nations[1].money).toBe(before + 25_000);
+    expect(simulation.playerId).toBe(1);
+  });
+
+  it("returns every surviving front troop when a normal expansion has no territory left", () => {
+    const world = landWorld(5, 3);
+    world.terrain.fill(TerrainKind.Ocean);
+    const source = 6;
+    const target = 7;
+    world.terrain[source] = TerrainKind.Open;
+    world.terrain[target] = TerrainKind.Open;
+    world.landCells = [source, target];
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Returning Army");
+    player.population = 1_000;
+    player.land = 1;
+    simulation.nations.push(player);
+    simulation.owner[source] = 1;
+    simulation.mode = "playing";
+    expect(simulation.command({ type: "attack", cell: target, commitment: 0.5 })).toBe(true);
+    simulation.step(20);
+    expect(simulation.owner[target]).toBe(1);
+    expect(simulation.attacks.some((attack) => attack.active)).toBe(false);
+    expect(player.population).toBeGreaterThan(490);
+  });
+
+  it("lands on a two-cell island and lets the surviving fleet capture the connected island", () => {
+    const world = landWorld(8, 3);
+    world.terrain.fill(TerrainKind.Ocean);
+    const source = 9;
+    const beach = 13;
+    const islandInterior = 14;
+    for (const cell of [source, beach, islandInterior]) world.terrain[cell] = TerrainKind.Open;
+    world.landCells = [source, beach, islandInterior];
+    const simulation = new RoomSimulation(world);
+    const player = nation(1, "human", "Island Fleet");
+    player.era = "Space";
+    player.population = 10_000;
+    player.land = 1;
+    player.capital = source;
+    simulation.nations.push(player);
+    simulation.owner[source] = 1;
+    simulation.mode = "playing";
+    expect(simulation.command({ type: "naval_attack", cell: beach, commitment: 0.5 })).toBe(true);
+    simulation.step(500);
+    expect(simulation.owner[beach]).toBe(1);
+    expect(simulation.owner[islandInterior]).toBe(1);
+  });
+
+  it("uses a smaller circular founding territory", () => {
+    const world = landWorld(40, 20);
+    const simulation = new RoomSimulation(world);
+    simulation.start({ seed: 42, aiCount: 0, tribeCount: 0, difficulty: "beginner", tutorial: false, playerName: "Round Start", playerColor: "#48a8ff", devMode: false });
+    expect(simulation.command({ type: "confirm_spawn" })).toBe(true);
+    const capital = simulation.nations[0].capital;
+    const cx = capital % world.width;
+    const cy = Math.floor(capital / world.width);
+    const owned = world.landCells.filter((cell) => simulation.owner[cell] === 1);
+    expect(owned.length).toBeLessThanOrEqual(49);
+    expect(owned.every((cell) => {
+      const x = cell % world.width;
+      const y = Math.floor(cell / world.width);
+      const dx = Math.min(Math.abs(x - cx), world.width - Math.abs(x - cx));
+      return dx * dx + (y - cy) * (y - cy) <= 16;
+    })).toBe(true);
+  });
+
+  it("destroys an in-progress Mars Base when its territory is captured", () => {
+    const world = landWorld(5, 3);
+    world.terrain.fill(TerrainKind.Ocean);
+    const source = 6;
+    const target = 7;
+    world.terrain[source] = TerrainKind.Open;
+    world.terrain[target] = TerrainKind.Open;
+    world.landCells = [source, target];
+    const simulation = new RoomSimulation(world);
+    const attacker = nation(1, "human", "Earth Army");
+    const defender = nation(2, "ai", "Mars Builder");
+    attacker.population = 50_000;
+    attacker.land = 1;
+    defender.population = 10;
+    defender.land = 1;
+    simulation.nations.push(attacker, defender);
+    simulation.owner[source] = 1;
+    simulation.owner[target] = 2;
+    simulation.buildings.push({ id: 1, type: "mars", owner: 2, cell: target, state: "constructing", progress: 100, buildTicks: 3000, integrity: 100, level: 1, wonder: false, cooldownUntil: 0 });
+    simulation.mode = "playing";
+    expect(simulation.command({ type: "attack", cell: target, commitment: 0.9 })).toBe(true);
+    simulation.step(20);
+    expect(simulation.owner[target]).toBe(1);
+    expect(simulation.buildings[0].integrity).toBe(0);
+    expect(simulation.events.some((event) => event.message.includes("Mars Base project was destroyed"))).toBe(true);
   });
 });

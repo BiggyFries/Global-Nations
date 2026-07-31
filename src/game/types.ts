@@ -95,6 +95,21 @@ export interface Nation {
   eraUpgradeTarget?: Era;
   eraUpgradeStartedTick?: number;
   eraUpgradeCompleteTick?: number;
+  stats: NationStats;
+}
+
+export interface NationStats {
+  landCaptured: number;
+  peakLand: number;
+  moneyEarned: number;
+  piracyStolen: number;
+  researchGenerated: number;
+  warshipsBuilt: number;
+  tradeVoyages: number;
+  nukesLaunched: number;
+  missilesIntercepted: number;
+  capitalsCaptured: number;
+  buildingsCompleted: number;
 }
 
 export interface AttackFront {
@@ -157,11 +172,15 @@ export interface Warship {
   cell: number;
   health: number;
   maxHealth: number;
-  state: "patrol" | "engaging" | "repairing";
+  state: "patrol" | "moving" | "engaging" | "repairing";
   targetType?: "transport" | "warship" | "trade";
   targetId?: number;
   lastFireTick: number;
   active: boolean;
+  sourceCell?: number;
+  targetCell?: number;
+  moveStartTick?: number;
+  moveArrivalTick?: number;
 }
 
 export interface Building {
@@ -176,6 +195,8 @@ export interface Building {
   level: number;
   wonder: boolean;
   cooldownUntil: number;
+  queuedUpgrades?: number;
+  capitalPopulationGrantedOwner?: number;
 }
 
 export interface Missile {
@@ -191,6 +212,8 @@ export interface Missile {
   intercepted: boolean;
   resolved: boolean;
   targetMissile?: number;
+  interceptedTick?: number;
+  airburstUntilTick?: number;
 }
 
 export interface EncirclementStatus {
@@ -211,7 +234,8 @@ export interface GameEvent {
   tick: number;
   tone: "info" | "good" | "warn" | "danger";
   message: string;
-  feed?: "combat" | "alliance" | "chat";
+  feed?: "combat" | "alliance" | "chat" | "strategic";
+  cell?: number;
 }
 
 export interface NetworkFrame {
@@ -254,6 +278,7 @@ export type GameCommand =
   | { type: "defend_attack"; attackId: number; commitment: number }
   | { type: "retreat_fleet"; expeditionId: number }
   | { type: "build_warship"; portId: number }
+  | { type: "move_warship"; warshipId: number; cell: number }
   | { type: "build"; cell: number; building: BuildingType }
   | { type: "upgrade_building"; buildingId: number }
   | { type: "repair"; buildingId: number }

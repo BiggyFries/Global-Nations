@@ -57,6 +57,11 @@ export class GameUI {
   private leaderboardExpanded = false;
   private lastLeaderboardKey = "";
   private selectedAttackId = -1;
+  private selectedWarshipId = -1;
+  private uiPointerDown = { x: 0, y: 0 };
+  private hostFriendsHandler: (name: string, color: string) => void = () => undefined;
+  private joinFriendsHandler: (code: string, name: string, color: string) => void = () => undefined;
+  private startFriendsHandler: (config: GameConfig) => boolean = () => false;
 
   constructor(private readonly root: HTMLElement, private readonly simulation: RoomSimulation, private readonly world: WorldData) {
     this.root.innerHTML = `
@@ -76,6 +81,7 @@ export class GameUI {
               <button class="preset-card" data-preset="practice"><span class="preset-icon">◉</span><strong>Practice Earth</strong><small>39 nations · 150 tribes</small><em>Standard</em></button>
               <button class="preset-card" data-preset="full"><span class="preset-icon">◎</span><strong>Full Earth</strong><small>99 nations · 200 tribes</small><em>Grand scale</em></button>
               <button class="preset-card" data-preset="custom"><span class="preset-icon">⌘</span><strong>Custom</strong><small>Your world, your rules</small><em>Configure</em></button>
+              <button class="preset-card friends-card" data-action="open-friends"><span class="preset-icon">◎</span><strong>Friends Beta</strong><small>Up to 8 human nations</small><em>Room code</em></button>
             </div>
             <div id="custom-options" class="custom-options hidden">
               <label>AI nations <input id="ai-count" type="range" min="1" max="99" value="15"><output id="ai-output">15</output></label>
@@ -103,10 +109,11 @@ export class GameUI {
             <div class="brief-stat"><strong>70%</strong><span>Land required for a territorial victory</span></div>
             <div class="brief-stat"><strong>5 eras</strong><span>Progress from Ancient to Space</span></div>
             <div class="brief-stat"><strong>2 paths</strong><span>Dominate Earth or establish Mars Base</span></div>
-            <div class="terrain-legend"><small>Terrain matters</small><div><i style="--terrain:#73965a"></i>Grassland <b>1×</b></div><div><i style="--terrain:#d8bb56"></i>Desert <b>1.25×</b></div><div><i style="--terrain:#716b66"></i>Mountain <b>2×</b></div><div><i style="--terrain:#dbe9eb"></i>Snow <b>5×</b></div></div>
+            <div class="terrain-legend"><small>Terrain matters</small><div><i style="--terrain:#73965a"></i>Grassland <b>1×</b></div><div><i style="--terrain:#d8bb56"></i>Desert <b>1.5×</b></div><div><i style="--terrain:#716b66"></i>Mountain <b>2.5×</b></div><div><i style="--terrain:#dbe9eb"></i>Snow <b>5×</b></div></div>
           </aside>
         </div>
         <footer class="setup-footer"><span>Original strategy prototype</span><span>Left: inspect · Right: command · Wheel: zoom · F: fullscreen</span></footer>
+        <section id="friend-lobby" class="friend-lobby glass-panel hidden"><button class="panel-close" data-action="close-friends">×</button><p class="eyebrow">Experimental multiplayer</p><h2>Friend room</h2><p>Host or join a lightweight deterministic room. For this beta, everyone should stay on the same public game version and begin together.</p><div class="friend-actions"><button data-action="host-friends" class="launch-button">Host room</button><label>Room code<input id="friend-code" maxlength="8" placeholder="ABCDE" autocomplete="off"></label><button data-action="join-friends" class="secondary-button">Join room</button></div><div id="friend-status">Not connected</div><div id="friend-players"></div><button id="start-friends" data-action="start-friends" class="launch-button hidden">Start shared match</button></section>
       </section>
 
       <section id="hud" class="hud hidden">
@@ -115,10 +122,10 @@ export class GameUI {
           <button class="nation-chip" data-action="focus-self" title="Focus your Capital"><span id="hud-emblem">✦</span><div><strong id="hud-name">Nation</strong><small id="hud-era">Ancient Era</small></div></button>
           <div class="resource" id="hud-population-resource" tabindex="0"><small>Population</small><strong id="hud-pop">0</strong><span id="hud-cap">/ 0</span><div class="resource-tooltip" id="population-tooltip"></div></div>
           <div class="resource" id="hud-treasury-resource" tabindex="0"><small>Treasury</small><strong id="hud-money">0</strong><span>¤</span><div class="resource-tooltip" id="treasury-tooltip"></div></div>
-          <div class="resource"><small>Research</small><strong id="hud-research">0</strong><span>RP</span></div>
+          <div class="resource" id="hud-research-resource" tabindex="0"><small>Research</small><strong id="hud-research">0</strong><span>RP</span><div class="resource-tooltip" id="research-tooltip"></div></div>
           <div class="resource"><small>Land</small><strong id="hud-land">0%</strong><span>of Earth</span></div>
           <div class="time-controls"><button data-speed="0" title="Pause">Ⅱ</button><button data-speed="1" class="active">1×</button><button data-speed="2">2×</button><button data-speed="4">4×</button></div>
-          <button data-action="toggle-overlays" class="icon-button overlay-toggle active" title="Toggle satellite/terrain-type view (Space)">◐</button><button data-action="save" class="icon-button" title="Save">▣</button><button data-action="fullscreen" class="icon-button" title="Fullscreen">⛶</button>
+          <button data-action="toggle-overlays" class="icon-button overlay-toggle active" title="Toggle Strategic Review (Space)">◐</button><button data-action="save" class="icon-button" title="Save">▣</button><button data-action="fullscreen" class="icon-button" title="Fullscreen">⛶</button>
         </header>
 
         <div id="spawn-banner" class="spawn-banner glass-panel hidden"><div><span>CAPITAL RESERVATION</span><strong id="spawn-time">20.0</strong></div><p>Click valid land to move your Capital. Snow and ocean are unavailable.</p><button data-action="confirm-spawn">Confirm Capital</button></div>
@@ -150,9 +157,9 @@ export class GameUI {
           <button data-shortcut="4"><kbd>4</kbd><i>⌬</i>Research</button>
           <button data-shortcut="5"><kbd>5</kbd><i>△</i>Nuke</button>
           <button data-shortcut="6"><kbd>6</kbd><i>↩</i>Retreat all</button>
-          <span><kbd>Space</kbd><i>◐</i>Terrain</span>
+          <span><kbd>Space</kbd><i>◐</i>Strategic Review</span>
         </nav>
-        <div id="end-screen" class="end-screen hidden"><div class="glass-panel"><p class="eyebrow">Match concluded</p><h2 id="end-title">Victory</h2><p id="end-copy"></p><button data-action="new-game" class="launch-button">Return to menu</button></div></div>
+        <div id="end-screen" class="end-screen hidden"><div class="glass-panel end-panel"><p class="eyebrow">Match concluded</p><h2 id="end-title">Victory</h2><p id="end-copy"></p><section id="end-stats"></section><button data-action="new-game" class="launch-button">Return to menu</button></div></div>
       </section>
     `;
     this.bindEvents();
@@ -163,11 +170,48 @@ export class GameUI {
   onResume(handler: () => void): void { this.resumeHandler = handler; }
   onFocus(handler: (cell: number) => void): void { this.focusHandler = handler; }
   onToggleOwnership(handler: () => boolean): void { this.overlayHandler = handler; }
+  onHostFriends(handler: (name: string, color: string) => void): void { this.hostFriendsHandler = handler; }
+  onJoinFriends(handler: (code: string, name: string, color: string) => void): void { this.joinFriendsHandler = handler; }
+  onStartFriends(handler: (config: GameConfig) => boolean): void { this.startFriendsHandler = handler; }
+
+  updateFriendLobby(state: { connected: boolean; roomCode: string; host: boolean; players: Array<{ name: string; color: string }>; message: string }): void {
+    this.root.querySelector("#friend-lobby")?.classList.remove("hidden");
+    const status = this.root.querySelector<HTMLElement>("#friend-status");
+    if (status) status.innerHTML = `<strong>${state.connected ? `Room ${escapeHtml(state.roomCode)}` : "Not connected"}</strong><span>${escapeHtml(state.message)}</span>`;
+    const players = this.root.querySelector<HTMLElement>("#friend-players");
+    if (players) players.innerHTML = state.players.map((player, index) => `<span><i style="--friend-color:${player.color}"></i>${index + 1}. ${escapeHtml(player.name)}</span>`).join("");
+    this.root.querySelector("#start-friends")?.classList.toggle("hidden", !state.connected || !state.host);
+  }
+
+  handleEntity(kind: "warship", id: number): void {
+    if (kind !== "warship") return;
+    const warship = this.simulation.warships.find((ship) => ship.id === id && ship.owner === this.simulation.playerId && ship.active);
+    if (!warship) return;
+    this.selectedWarshipId = id;
+    this.simulation.setSelectedCell(warship.targetCell ?? warship.cell);
+    this.showToast(`Warship ${id} selected · left-click ocean, lake, river, or coastal land to move.`);
+    this.renderInspector(this.simulation.summary());
+  }
 
   private bindEvents(): void {
+    this.root.addEventListener("pointerdown", (event) => {
+      this.uiPointerDown = { x: event.clientX, y: event.clientY };
+    });
+    this.root.addEventListener("pointerup", (event) => {
+      if (event.button !== 0 || Math.hypot(event.clientX - this.uiPointerDown.x, event.clientY - this.uiPointerDown.y) > 7) return;
+      const target = (event.target as HTMLElement).closest<HTMLButtonElement>("button:not(:disabled)");
+      if (!target || target.closest("#canvas-host")) return;
+      target.dataset.pointerActivatedAt = String(performance.now());
+      target.click();
+    });
     this.root.addEventListener("click", (event) => {
       const target = (event.target as HTMLElement).closest<HTMLElement>("button,[data-action]");
       if (!target) return;
+      const pointerActivatedAt = Number(target.dataset.pointerActivatedAt ?? 0);
+      if (event.detail > 0 && pointerActivatedAt > 0 && performance.now() - pointerActivatedAt < 450) {
+        target.dataset.pointerActivatedAt = "0";
+        return;
+      }
       const preset = target.dataset.preset as keyof typeof PRESETS | undefined;
       if (preset) {
         this.selectedPreset = preset;
@@ -274,7 +318,8 @@ export class GameUI {
       }
       else if (action === "upgrade-building") {
         const success = this.simulation.command({ type: "upgrade_building", buildingId: Number(target.dataset.buildingId) });
-        this.showToast(success ? "Building upgrade started." : this.simulation.commandFailure(), !success);
+        const building = this.simulation.buildings.find((item) => item.id === Number(target.dataset.buildingId));
+        this.showToast(success ? `Upgrade accepted${building?.queuedUpgrades ? ` · ${building.queuedUpgrades} additional level${building.queuedUpgrades === 1 ? "" : "s"} queued` : ""}.` : this.simulation.commandFailure(), !success);
         this.renderInspector(this.simulation.summary());
       }
       else if (action === "repair") {
@@ -317,6 +362,21 @@ export class GameUI {
         this.renderLeaderboard(this.simulation.summary(), true);
       }
       else if (action === "toggle-overlays") this.toggleOwnership();
+      else if (action === "open-friends") this.root.querySelector("#friend-lobby")?.classList.remove("hidden");
+      else if (action === "close-friends") this.root.querySelector("#friend-lobby")?.classList.add("hidden");
+      else if (action === "host-friends") {
+        const identity = this.setupIdentity();
+        this.hostFriendsHandler(identity.name, identity.color);
+      }
+      else if (action === "join-friends") {
+        const identity = this.setupIdentity();
+        const code = this.root.querySelector<HTMLInputElement>("#friend-code")?.value ?? "";
+        if (code.trim().length < 4) this.showToast("Enter the host's room code.", true);
+        else this.joinFriendsHandler(code, identity.name, identity.color);
+      }
+      else if (action === "start-friends") {
+        if (!this.startFriendsHandler(this.setupConfig())) this.showToast("The room is not ready to start.", true);
+      }
       else if (action === "new-game") window.location.reload();
       else if (action === "close-panel") {
         this.panel = null;
@@ -340,11 +400,21 @@ export class GameUI {
   }
 
   private startFromSetup(): void {
-    const base = PRESETS[this.selectedPreset];
-    const custom = this.selectedPreset === "custom";
+    this.startHandler(this.setupConfig());
+    this.showGame();
+  }
+
+  private setupIdentity(): { name: string; color: string } {
     const color = this.root.querySelector<HTMLElement>("[data-color].active")?.dataset.color ?? "#48a8ff";
     const name = this.root.querySelector<HTMLInputElement>("#nation-name")!.value.trim().slice(0, 24) || "New Nation";
-    this.startHandler({
+    return { name, color };
+  }
+
+  private setupConfig(): GameConfig {
+    const base = PRESETS[this.selectedPreset];
+    const custom = this.selectedPreset === "custom";
+    const { color, name } = this.setupIdentity();
+    return {
       seed: 42,
       aiCount: custom ? Number(this.root.querySelector<HTMLInputElement>("#ai-count")!.value) : base.aiCount,
       tribeCount: custom ? Number(this.root.querySelector<HTMLInputElement>("#tribe-count")!.value) : base.tribeCount,
@@ -353,8 +423,7 @@ export class GameUI {
       playerName: name,
       playerColor: color,
       devMode: this.root.querySelector<HTMLInputElement>("#dev-mode")!.checked,
-    });
-    this.showGame();
+    };
   }
 
   showGame(): void {
@@ -419,12 +488,20 @@ export class GameUI {
     });
   }
 
-  handleCell(cell: number): boolean {
+  handleCell(cell: number, rawCell = cell): boolean {
     if (this.simulation.mode === "spawn") {
-      const success = this.simulation.command({ type: "reserve_spawn", cell });
+      const success = this.simulation.command({ type: "reserve_spawn", cell: rawCell });
       if (!success) this.showToast("Choose non-snow land away from other Capitals.", true);
       return true;
     }
+    if (this.selectedWarshipId >= 0 && this.simulation.mode === "playing") {
+      const warshipId = this.selectedWarshipId;
+      const success = this.simulation.command({ type: "move_warship", warshipId, cell: rawCell });
+      this.showToast(success ? `Warship ${warshipId} is moving to its new patrol point.` : this.simulation.commandFailure(), !success);
+      if (success) this.selectedWarshipId = -1;
+      return true;
+    }
+    if (this.pending?.type === "build") cell = rawCell;
     this.simulation.setSelectedCell(cell);
     if (!this.pending || this.simulation.mode !== "playing") return false;
     if (this.pending.type === "attack" || this.pending.type === "fleet") {
@@ -606,7 +683,7 @@ export class GameUI {
   toggleOwnership(): void {
     const visible = this.overlayHandler();
     this.root.querySelector("[data-action='toggle-overlays']")?.classList.toggle("active", visible);
-    this.showToast(visible ? "Satellite view · transparent nation borders." : "Terrain types view · ownership hidden.");
+    this.showToast(visible ? "Satellite view · transparent nation borders." : "Strategic Review · terrain clear, SAM and Silo coverage highlighted.");
   }
 
   private showToast(message: string, danger = false): void {
@@ -708,10 +785,13 @@ export class GameUI {
       this.text("hud-land", `${((player.land / Math.max(1, this.world.landCells.length)) * 100).toFixed(1)}%`);
       const population = this.simulation.populationBreakdown(player.id);
       const treasury = this.simulation.treasuryBreakdown(player.id);
+      const research = this.simulation.researchBreakdown(player.id);
       const populationTooltip = this.root.querySelector<HTMLElement>("#population-tooltip");
-      if (populationTooltip) populationTooltip.innerHTML = `<strong>Population capacity</strong><span>Base nation <b>${compact(population.base)}</b></span><span>From land <b>${compact(population.land)}</b></span><span>From cities <b>${compact(population.cities)}</b></span><em>Total capacity ${compact(population.total)}</em>`;
+      if (populationTooltip) populationTooltip.innerHTML = `<strong>Population capacity</strong><span>Operational Capitals <b>${compact(population.capitals)}</b></span><span>From land <b>${compact(population.land)}</b></span><span>From cities <b>${compact(population.cities)}</b></span><em>Total capacity ${compact(population.total)}</em>`;
       const treasuryTooltip = this.root.querySelector<HTMLElement>("#treasury-tooltip");
       if (treasuryTooltip) treasuryTooltip.innerHTML = `<strong>Treasury income / second</strong><span>Population taxes <b>${treasury.populationTaxes.toFixed(1)} ¤</b></span><span>Land & markets <b>${treasury.landAndMarkets.toFixed(1)} ¤</b></span><span>Trade <b>${treasury.trading.toFixed(1)} ¤</b></span><span>Warship piracy, est. <b>${treasury.piracyEstimate.toFixed(1)} ¤</b></span><em>Passive total ${treasury.totalPerSecond.toFixed(1)} ¤/s</em>`;
+      const researchTooltip = this.root.querySelector<HTMLElement>("#research-tooltip");
+      if (researchTooltip) researchTooltip.innerHTML = `<strong>Research income / second</strong><span>Population & foundations <b>${research.population.toFixed(1)} RP</b></span><span>Universities <b>${research.universities.toFixed(1)} RP</b></span><em>Total ${research.totalPerSecond.toFixed(1)} RP/s</em>`;
     }
     const spawn = this.root.querySelector<HTMLElement>("#spawn-banner")!;
     spawn.classList.toggle("hidden", summary.mode !== "spawn");
@@ -734,14 +814,39 @@ export class GameUI {
       const winner = summary.nations.find((nation) => nation.id === summary.winner);
       this.text("end-title", summary.mode === "victory" ? "Your nation prevails" : "The age belongs to another");
       this.text("end-copy", winner ? `${winner.name} won the match.` : "Your nation was eliminated.");
+      this.renderEndStats(summary);
     }
+  }
+
+  private renderEndStats(summary: GameSummary): void {
+    const host = this.root.querySelector<HTMLElement>("#end-stats");
+    if (!host || host.dataset.rendered === String(summary.winner ?? 0)) return;
+    host.dataset.rendered = String(summary.winner ?? 0);
+    const fullNations = summary.nations.filter((nation) => nation.kind !== "tribe");
+    const ranked = fullNations.slice().sort((a, b) => b.land - a.land || b.totalResearch - a.totalResearch || b.money - a.money).slice(0, 10);
+    const player = summary.player;
+    const categories: Array<[string, keyof NonNullable<typeof player>["stats"], string]> = [
+      ["Fleet architect", "warshipsBuilt", "Warships"],
+      ["High-seas fortune", "piracyStolen", "¤ pirated"],
+      ["Knowledge leader", "researchGenerated", "RP generated"],
+      ["Atomic age", "nukesLaunched", "missiles launched"],
+      ["Shield of nations", "missilesIntercepted", "interceptions"],
+      ["Capital conqueror", "capitalsCaptured", "Capitals captured"],
+    ];
+    const highlights = categories.map(([title, key, unit]) => {
+      const leader = fullNations.slice().sort((a, b) => b.stats[key] - a.stats[key] || a.id - b.id)[0];
+      return `<article><small>${title}</small><strong>${escapeHtml(leader?.name ?? "—")}</strong><span>${Math.round(leader?.stats[key] ?? 0).toLocaleString()} ${unit}</span></article>`;
+    }).join("");
+    host.innerHTML = `<div class="stat-carousel">${highlights}</div>
+      ${player ? `<div class="own-match-stats"><strong>Your match</strong><span>${player.stats.landCaptured.toLocaleString()} land captured</span><span>${player.stats.warshipsBuilt.toLocaleString()} Warships</span><span>${Math.round(player.stats.piracyStolen).toLocaleString()} ¤ pirated</span><span>${player.stats.nukesLaunched.toLocaleString()} missiles</span><span>${Math.round(player.stats.researchGenerated).toLocaleString()} RP generated</span></div>` : ""}
+      <div class="top-ten"><strong>Top 10 nations</strong>${ranked.map((nation, index) => `<span><b>${index + 1}. ${escapeHtml(nation.name)}</b><em>${nation.land.toLocaleString()} land · ${compact(nation.money)} ¤ · ${compact(nation.totalResearch)} RP</em></span>`).join("")}</div>`;
   }
 
   private inspectorRenderKey(summary: GameSummary): string {
     const cell = summary.selectedCell;
     const buildings = summary.buildings
       .filter((building) => building.cell === cell)
-      .map((building) => `${building.id}:${building.state}:${building.level}:${building.integrity}`)
+      .map((building) => `${building.id}:${building.state}:${building.level}:${building.integrity}:${building.queuedUpgrades ?? 0}`)
       .join("|");
     const encirclement = summary.encirclements.find((status) => status.cells.includes(cell));
     const attackIds = summary.attacks
@@ -791,17 +896,19 @@ export class GameUI {
         const definition = BUILDINGS[building.type];
         const playerOwned = building.owner === summary.playerId;
         const working = building.state === "completed";
-        const canUpgrade = playerOwned && working && building.level < MAX_BUILDING_LEVEL && !building.wonder && building.type !== "capital" && building.type !== "mars";
+        const upgradeableState = working || building.state === "upgrading";
+        const canUpgrade = playerOwned && upgradeableState && building.level + (building.queuedUpgrades ?? 0) < MAX_BUILDING_LEVEL && !building.wonder && building.type !== "capital" && building.type !== "mars";
         const progress = building.state === "constructing" || building.state === "repairing" || building.state === "upgrading"
           ? ` · <span data-building-progress="${building.id}">${Math.floor((building.progress / Math.max(1, building.buildTicks)) * 100)}%</span>`
           : "";
         const actions = [
           building.state === "damaged" && playerOwned ? `<button data-action="repair" data-building-id="${building.id}">Repair</button>` : "",
           building.type === "port" && working && playerOwned ? `<button data-action="build-warship" data-port-id="${building.id}">Warship</button>` : "",
-          canUpgrade ? `<button data-action="upgrade-building" data-building-id="${building.id}" title="${buildingUpgradeCost(building.type, building.level).toLocaleString()} ¤ · ${buildingUpgradeSeconds(building.type, building.level)}s">Upgrade</button>` : "",
+          canUpgrade ? `<button data-action="upgrade-building" data-building-id="${building.id}" title="${buildingUpgradeCost(building.type, building.level + (building.queuedUpgrades ?? 0)).toLocaleString()} ¤ · ${buildingUpgradeSeconds(building.type, building.level)}s">${building.state === "upgrading" ? "Queue +1" : "Upgrade"}</button>` : "",
         ].join("");
-        return `<div class="building-line"><span>${definition.icon}</span><div><strong>${definition.name} · L${building.level}</strong><small>${building.state}${progress}${canUpgrade ? ` · upgrade ${buildingUpgradeCost(building.type, building.level).toLocaleString()} ¤` : ""}</small></div><div class="building-actions">${actions}</div></div>`;
+        return `<div class="building-line"><span>${definition.icon}</span><div><strong>${definition.name} · L${building.level}${(building.queuedUpgrades ?? 0) > 0 ? ` → L${building.level + (building.queuedUpgrades ?? 0) + 1}` : ""}</strong><small>${building.state}${progress}${canUpgrade ? ` · next ${buildingUpgradeCost(building.type, building.level + (building.queuedUpgrades ?? 0)).toLocaleString()} ¤` : ""}</small></div><div class="building-actions">${actions}</div></div>`;
       }).join("")}
+      ${this.selectedWarshipId >= 0 ? `<div class="status allied">Warship ${this.selectedWarshipId} selected · click navigable water or a coast to move</div>` : ""}
       ${selectedIncoming ? `<div class="front-line incoming-front"><span><strong>Incoming front ${selectedIncoming.id}</strong><small id="incoming-attack-${selectedIncoming.id}">${Math.round(selectedIncoming.troops).toLocaleString()} attacking · ${Math.round(selectedIncoming.defendingTroops ?? 0).toLocaleString()} countering</small></span><button data-action="defend-attack" data-attack-id="${selectedIncoming.id}">Defend ${Math.round(this.attackCommitment * 100)}%</button></div><div class="status countered">${selectedIncoming.countered ? "Field defense active · attacker losses only · terrain defense disabled" : "Assign non-casualty defensive strength; only attackers lose population"}</div>` : ""}
       ${summary.attacks.filter((attack) => attack.attacker === summary.playerId).map((attack) => `<div class="front-line"><span>Front ${attack.id}</span><b id="front-troops-${attack.id}">${compact(attack.troops)}</b><button data-action="retreat-attack" data-attack-id="${attack.id}">Retreat</button></div>`).join("")}
       ${summary.attacks.some((attack) => attack.attacker === summary.playerId) ? `<button class="stop-button" data-action="stop-attacks">Stop & retreat all attack fronts</button>` : ""}
@@ -884,7 +991,9 @@ export class GameUI {
   private renderEvents(summary: GameSummary): void {
     const feed = this.root.querySelector<HTMLElement>("#event-feed")!;
     const visible = summary.events.filter((event) => event.feed).slice(-5).reverse();
-    feed.innerHTML = visible.map((event) => `<div class="event ${event.tone}"><i></i><span>${escapeHtml(event.message)}</span><small>${Math.floor(event.tick / TICKS_PER_SECOND)}s</small></div>`).join("");
+    feed.innerHTML = visible.map((event) => event.cell !== undefined
+      ? `<button class="event focusable ${event.tone}" data-action="focus" data-cell="${event.cell}"><i></i><span>${escapeHtml(event.message)}</span><small>Focus · ${Math.floor(event.tick / TICKS_PER_SECOND)}s</small></button>`
+      : `<div class="event ${event.tone}"><i></i><span>${escapeHtml(event.message)}</span><small>${Math.floor(event.tick / TICKS_PER_SECOND)}s</small></div>`).join("");
     feed.classList.toggle("hidden", visible.length === 0);
   }
 
