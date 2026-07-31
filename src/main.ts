@@ -245,7 +245,8 @@ window.render_game_to_text = (): string => {
     graphics: {
       simulatedSun: false,
       castShadows: false,
-      globeIllumination: "uniform",
+      globeIllumination: "constant unlit color; no sun, normal, view-angle, or rim brightness",
+      oceanIllumination: "normalized unshadowed blue with non-directional animated surface variation",
       nationOverlay: "color-and-unique-pattern",
       distinctThreeJsModels: ["all buildings", "atomic missile", "hydrogen missile", "MIRV", "warhead", "SAM interceptor", "transport vessel", "trade vessel", "warship"],
       buildingUpgradeScale: "subtle, capped at 1.65x",

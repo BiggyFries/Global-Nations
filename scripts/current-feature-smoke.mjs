@@ -99,7 +99,10 @@ await first.evaluate((cell) => window.__globalNations.globe.focusCell(cell, 5.1)
 await first.waitForTimeout(350);
 await first.screenshot({ path: `${out}/strategic-review.png` });
 const strategic = await first.evaluate(() => JSON.parse(window.render_game_to_text()));
-if (strategic.graphics.castShadows !== false || strategic.viewMode !== "strategic-review") throw new Error("Strategic Review or shadow profile failed");
+if (strategic.graphics.castShadows !== false
+  || strategic.graphics.globeIllumination !== "constant unlit color; no sun, normal, view-angle, or rim brightness"
+  || !strategic.graphics.oceanIllumination?.startsWith("normalized unshadowed blue")
+  || strategic.viewMode !== "strategic-review") throw new Error("Strategic Review or shadow-free illumination profile failed");
 
 if (setup.coastal !== undefined) {
   await first.evaluate((coastal) => {

@@ -230,19 +230,15 @@ export class GlobeRenderer {
       vertexShader: `
         uniform sampler2D terrainMap;
         varying vec2 vUv;
-        varying vec3 vNormalW;
-        varying vec3 vPositionW;
         varying float vElevation;
         void main() {
           vUv = uv;
           vElevation = texture2D(terrainMap, uv).a;
-          vNormalW = normalize(normalMatrix * normal);
           float relief = pow(max(0.0, vElevation), 1.42);
           // Roughly twenty times real-world relief: unmistakable at close zoom
           // without turning long ranges such as the Andes into vertical walls.
           vec3 displaced = position * (1.0 + relief * 0.028);
           vec4 worldPos = modelMatrix * vec4(displaced, 1.0);
-          vPositionW = worldPos.xyz;
           gl_Position = projectionMatrix * viewMatrix * worldPos;
         }
       `,
@@ -257,8 +253,6 @@ export class GlobeRenderer {
         uniform float terrainMode;
         uniform vec2 ownerTexel;
         varying vec2 vUv;
-        varying vec3 vNormalW;
-        varying vec3 vPositionW;
         varying float vElevation;
 
         float ownerDelta(vec4 a, vec4 b) {
@@ -276,6 +270,12 @@ export class GlobeRenderer {
           if (terrainMode < 0.5) {
             satelliteBase = mix(terrain.rgb, texture2D(satelliteMap, vUv).rgb, satelliteReady);
             own = texture2D(ownerMap, vUv);
+            // Blue Marble's near-black ocean can read as a day/night shadow
+            // when wrapped around a sphere. Normalize all open water to the
+            // same illuminated blue while retaining only subtle source detail.
+            float oceanDetail = clamp(dot(satelliteBase, vec3(0.299, 0.587, 0.114)) * 5.0, 0.0, 1.0);
+            vec3 unshadowedOcean = vec3(0.018, 0.145, 0.245) * (0.94 + oceanDetail * 0.12);
+            satelliteBase = mix(unshadowedOcean, satelliteBase, landMask);
           }
           satelliteBase = mix(satelliteBase, vec3(0.014, 0.16, 0.27), riverMask * 0.92);
           vec3 color = terrainMode > 0.5 ? mix(typedTerrain.rgb, terrain.rgb, landMask * 0.08) : satelliteBase;
@@ -324,25 +324,19 @@ export class GlobeRenderer {
             color = mix(color, borderColor, edge * (own.a > 0.60 && own.a < 0.70 ? 0.26 : 0.16));
           }
 
-          vec3 viewDir = normalize(cameraPosition - vPositionW);
           float waveA = sin(vUv.x * 214.0 + vUv.y * 83.0 + time * 0.7);
           float waveB = sin(vUv.x * 121.0 - vUv.y * 137.0 - time * 0.43);
           float waveC = sin(vUv.x * 391.0 + vUv.y * 257.0 + time * 1.05);
           float waves = waveA * 0.46 + waveB * 0.36 + waveC * 0.18;
           color *= 1.0 + (1.0 - landMask) * waves * 0.038;
-          // Terrain generation already bakes directional slope shading into the
-          // texture. Reusing that work saves four full-resolution texture reads
-          // per screen pixel while retaining visible mountain relief.
+          // The globe is deliberately unlit. Brightness never depends on a sun,
+          // camera angle, surface normal, or which side of Earth is visible.
+          // Elevation remains geometric and water keeps a tiny animated color
+          // variation, but neither can cast or imitate a hemispheric shadow.
           float relief = mix(0.98, 1.06, smoothstep(0.2, 0.9, vElevation));
-          float viewFacing = max(0.0, dot(vNormalW, viewDir));
-          float diffuse = 1.12 + viewFacing * 0.08;
-          float specular = (1.0 - landMask) * pow(viewFacing, 34.0) * (0.07 + max(0.0, waves) * 0.035);
-          float rim = pow(1.0 - max(0.0, dot(normalize(vNormalW), viewDir)), 2.2);
-          color *= diffuse;
+          color *= 1.18;
           color *= mix(1.0, relief, landMask);
           color += (1.0 - landMask) * vec3(0.002, 0.007, 0.014);
-          color += vec3(0.46, 0.72, 0.91) * specular;
-          color += vec3(0.06, 0.16, 0.24) * rim;
           gl_FragColor = vec4(color, 1.0);
         }
       `,
@@ -631,9 +625,12 @@ export class GlobeRenderer {
       const rightHeight = elevation[y * width + rightX] / 255;
       const upHeight = elevation[upY * width + x] / 255;
       const downHeight = elevation[downY * width + x] / 255;
-      const slopeLight = kind === TerrainKind.Ocean
+      // Symmetric relief detail can brighten steep terrain but never darkens a
+      // directional face, so the generated fallback cannot contain a fake sun
+      // shadow either.
+      const reliefHighlight = kind === TerrainKind.Ocean
         ? 1
-        : THREE.MathUtils.clamp(0.9 + (leftHeight - rightHeight) * 9 + (downHeight - upHeight) * 6, 0.62, 1.24);
+        : 1 + THREE.MathUtils.clamp((Math.abs(leftHeight - rightHeight) + Math.abs(downHeight - upHeight)) * 4, 0, 0.14);
       let red: number;
       let green: number;
       let blue: number;
@@ -677,9 +674,9 @@ export class GlobeRenderer {
         red = THREE.MathUtils.lerp(red, 218 + broad * 15, snowWeight);
         green = THREE.MathUtils.lerp(green, 230 + broad * 13, snowWeight);
         blue = THREE.MathUtils.lerp(blue, 237 + broad * 11, snowWeight);
-        red *= slopeLight;
-        green *= slopeLight;
-        blue *= slopeLight;
+        red *= reliefHighlight;
+        green *= reliefHighlight;
+        blue *= reliefHighlight;
       }
       const isRiver = (this.world.visualRiverMask?.[index] ?? 0) > 0;
       if (isRiver) {

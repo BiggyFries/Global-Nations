@@ -213,3 +213,10 @@ Original prompt: PLEASE IMPLEMENT THIS PLAN: Global Nations — a deterministic 
 - Reduced human/AI starting claims to a wrapped circular radius four and tribal claims to radius two, producing smaller, rounder openings.
 - Verification: 56 deterministic tests pass. The complete gameplay and interaction suites, two-browser friend-room/command-sync test, repeated-click upgrade test, persistent movable-Warship test, research tooltip, Strategic Review, victory screen, production build, and required screenshot loop pass with no console errors. The same two-browser room and command-sync flow passes against the public Sites deployment. The Full Earth 100-nation/200-tribe scale run averaged 9.62 ms per simulation tick. The long browser run held at 29 geometries and four textures with no resource growth; its compressed 530 KB save completed in 49 ms.
 - Remaining multiplayer scope: Friend Match is an eight-player command-relay beta for hands-on testing. The planned production 100-player server-authoritative simulation, reconnection snapshots, moderation, and adversarial validation remain later milestones.
+
+## 2026-07-31 — Definitive globe-shadow removal
+
+- Removed the remaining view-angle diffuse multiplier, camera-centered ocean specular, and rim-brightness term from the globe shader. The entire visible Earth now receives one constant unlit color multiplier regardless of camera rotation, surface normal, or hemisphere.
+- Replaced directional slope lighting in the procedural fallback texture with symmetric relief highlights that can only brighten steep terrain. This preserves mountain definition without placing dark sun-facing or sun-opposed slopes into the texture.
+- Normalized Blue Marble's near-black open-ocean pixels to one evenly illuminated blue range. Subtle source variation and animated waves remain, but the wrapped texture can no longer resemble a night-side shadow.
+- Kept renderer shadow maps disabled and retained lightweight animated water color variation, geometric elevation, and the separate atmosphere shell; none of these now modulates globe brightness by direction.
