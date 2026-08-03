@@ -47,9 +47,9 @@ if (profile.shadowMapsEnabled !== false || profile.viewDependentSurfaceLighting 
 const allRegions = [
   ["mediterranean", 16, 40],
   ["himalaya", 85, 31],
-  ["japan-indonesia", 128, 15],
+  ["japan-indonesia", 138, 36],
   ["caribbean", -73, 18],
-  ["andes-rockies", -103, 17],
+  ["andes-rockies", -72, -18],
   ["polar-coast", -42, 69],
 ];
 const fast = process.env.FIDELITY_FAST === "1";
@@ -67,6 +67,9 @@ for (const [name, lon, lat] of regions) {
       globe.focusCell(y * simulation.world.width + x, distance);
       window.advanceTime(100);
     }, { lon, lat, distance });
+    if (distance < 3.9) {
+      await page.waitForFunction(() => window.__globalNations.globe.performanceProfile().streamedCloseState === "ready", undefined, { timeout: 25_000 });
+    }
     await page.waitForTimeout(180);
     await page.screenshot({ path: `${output}/${suffix}-${name}-satellite.png` });
     await page.evaluate(() => {

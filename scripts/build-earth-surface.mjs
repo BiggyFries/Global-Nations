@@ -1,24 +1,33 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
+import sharp from "sharp";
 import { feature } from "topojson-client";
 import atlas from "world-atlas/land-50m.json" with { type: "json" };
 
-const [sourcePath, outputPath] = process.argv.slice(2);
+const [sourcePath, outputPath, hypsometryPath] = process.argv.slice(2);
 if (!sourcePath || !outputPath) {
-  throw new Error("Usage: node scripts/build-earth-surface.mjs <8192x4096 source image> <output.webp>");
+  throw new Error("Usage: node scripts/build-earth-surface.mjs <8192x4096 source image> <output.webp> [Natural Earth HYP_HR.tif]");
 }
 
-const source = await readFile(sourcePath);
-const sourceUrl = `data:image/png;base64,${source.toString("base64")}`;
-const atlasData = atlas;
-const collection = feature(atlasData, atlasData.objects.land);
+// Start the isolated image-processing page before decoding the large
+// hypsometry source in Node. On memory-constrained laptops, holding the
+// resized 8K relief buffer first can prevent Chrome from starting at all.
 const browser = await chromium.launch({
   headless: true,
   executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 });
 const page = await browser.newPage();
 
-const encoded = await page.evaluate(async ({ imageUrl, landFeatures }) => {
+const source = await readFile(sourcePath);
+const sourceUrl = `data:image/png;base64,${source.toString("base64")}`;
+const hypsometry = hypsometryPath
+  ? await sharp(hypsometryPath).resize(8192, 4096, { fit: "fill" }).webp({ lossless: true }).toBuffer()
+  : undefined;
+const hypsometryUrl = hypsometry ? `data:image/webp;base64,${hypsometry.toString("base64")}` : undefined;
+const atlasData = atlas;
+const collection = feature(atlasData, atlasData.objects.land);
+
+const encoded = await page.evaluate(async ({ imageUrl, hypsometryUrl, landFeatures }) => {
   const WIDTH = 8192;
   const HEIGHT = 4096;
   const image = new Image();
@@ -34,6 +43,20 @@ const encoded = await page.evaluate(async ({ imageUrl, landFeatures }) => {
   const context = canvas.getContext("2d", { alpha: true, willReadFrequently: true });
   if (!context) throw new Error("Unable to create source canvas");
   context.drawImage(image, 0, 0);
+
+  let hypsometryData;
+  if (hypsometryUrl) {
+    const hypsometryImage = new Image();
+    hypsometryImage.src = hypsometryUrl;
+    await hypsometryImage.decode();
+    const hypsometryCanvas = document.createElement("canvas");
+    hypsometryCanvas.width = WIDTH;
+    hypsometryCanvas.height = HEIGHT;
+    const hypsometryContext = hypsometryCanvas.getContext("2d", { alpha: false, willReadFrequently: true });
+    if (!hypsometryContext) throw new Error("Unable to create hypsometry canvas");
+    hypsometryContext.drawImage(hypsometryImage, 0, 0, WIDTH, HEIGHT);
+    hypsometryData = hypsometryContext.getImageData(0, 0, WIDTH, HEIGHT).data;
+  }
 
   const maskCanvas = document.createElement("canvas");
   maskCanvas.width = WIDTH;
@@ -77,13 +100,24 @@ const encoded = await page.evaluate(async ({ imageUrl, landFeatures }) => {
   const softBand = (value, minimum, maximum, feather) => Math.max(0, Math.min(1, Math.min((value - minimum) / feather, (maximum - value) / feather)));
   const mountainScore = (lon, lat) => {
     const andesCenter = -73 + Math.max(-2, Math.min(2, lat * 0.035));
+    const himalayaCenter = 28.15 + Math.pow((lon - 87) / 10.5, 2) * 0.95;
+    const alpineCenter = 46.25 + (lon - 10) * 0.055;
+    const apennineCenter = 46.5 - (lon - 7.5) * 0.62;
+    const dinaricCenter = 46.2 - (lon - 14) * 0.25;
     const ranges = [
-      softBand(lat, -57, 13, 9) * bell(lon, andesCenter, 3.2),
-      softBand(lat, 25, 69, 10) * bell(lon, -114 + (lat - 45) * -0.13, 5),
-      bell(lon, 85, 24) * bell(lat, 31.5, 5.2),
-      bell(lon, 66, 31) * bell(lat, 42, 8.5) * 0.78,
-      bell(lon, 13, 13) * bell(lat, 45, 3.8) * 0.70,
-      bell(lon, 44, 12) * bell(lat, 42, 3.4) * 0.76,
+      softBand(lat, -57, 13, 9) * bell(lon, andesCenter, 1.75),
+      softBand(lat, 25, 69, 10) * bell(lon, -114 + (lat - 45) * -0.13, 3.4),
+      softBand(lon, 72, 101, 4.5) * bell(lat, himalayaCenter, 1.45),
+      softBand(lon, 72, 84, 2.5) * bell(lat, 35.2 + (lon - 78) * -0.08, 1.35) * 0.94,
+      softBand(lon, 67, 79, 2.5) * bell(lat, 38.4 + (lon - 73) * 0.05, 1.45) * 0.84,
+      softBand(lon, 69, 96, 4.5) * bell(lat, 42.1 + (lon - 82) * 0.025, 1.7) * 0.76,
+      softBand(lon, 77, 104, 4.5) * bell(lat, 35.9 - (lon - 90) * 0.035, 1.65) * 0.72,
+      softBand(lon, 4, 18, 2.5) * bell(lat, alpineCenter, 1.05) * 0.88,
+      softBand(lon, 7, 17, 2.0) * bell(lat, apennineCenter, 0.9) * 0.72,
+      softBand(lon, 13, 29, 3.0) * bell(lat, dinaricCenter, 1.25) * 0.70,
+      softBand(lon, -4, 4, 2.0) * bell(lat, 42.9, 0.82) * 0.70,
+      softBand(lon, 17, 28, 2.4) * bell(lat, 47.8 + Math.sin((lon - 18) * 0.27) * 1.15, 1.05) * 0.68,
+      softBand(lon, 36, 51, 3.0) * bell(lat, 42.1 + (lon - 43) * 0.03, 1.05) * 0.80,
       bell(lon, 49, 14) * bell(lat, 31, 7.5) * 0.66,
       bell(lon, -5, 13) * bell(lat, 32, 5.2) * 0.58,
       bell(lon, 35, 5.2) * bell(lat, 1, 16) * 0.55,
@@ -131,14 +165,35 @@ const encoded = await page.evaluate(async ({ imageUrl, landFeatures }) => {
         continue;
       }
       const lon = ((x + 0.5) / WIDTH) * 360 - 180;
-      const mountain = mountainScore(lon, lat);
+      const analyticMountain = mountainScore(lon, lat);
+      const hypsoRed = hypsometryData?.[pixel] ?? 210;
+      const hypsoGreen = hypsometryData?.[pixel + 1] ?? 200;
+      const hypsoBlue = hypsometryData?.[pixel + 2] ?? 185;
+      // Natural Earth's elevation tint removes the synthetic oval footprint
+      // from each broad geographic range. Low valleys remain green, while
+      // the true Alpine, Himalayan, Andean, and other highland pixels carry
+      // the mountain category along their real ridges.
+      const hypsoBrightness = (hypsoRed + hypsoGreen + hypsoBlue) / 3;
+      const hypsoHighland = Math.max(0, Math.min(1, (hypsoRed - 162) / 48))
+        * Math.max(0.42, Math.min(1, (hypsoBrightness - 142) / 62));
+      const neutralSummit = Math.max(0, Math.min(1, (Math.min(hypsoRed, hypsoGreen, hypsoBlue) - 190) / 30));
+      const brownHighland = Math.max(0, Math.min(1, (hypsoRed - hypsoGreen - 10) / 14))
+        * Math.max(0, Math.min(1, (hypsoRed - hypsoBlue - 18) / 26))
+        * Math.max(0, Math.min(1, (hypsoRed - 170) / 40));
+      const measuredMountain = Math.max(neutralSummit, brownHighland);
+      const mountain = hypsometryData
+        ? Math.max(measuredMountain, analyticMountain * hypsoHighland * 0.48)
+        : analyticMountain;
       const channelRange = Math.max(red, green, blue) - Math.min(red, green, blue);
       const visibleSnow = red > 168 && green > 172 && blue > 170 && channelRange < 78;
       const peakSnow = mountain > 0.78 && visibleSnow;
-      const polarSnow = absLat > 66 || (absLat > 61 && visibleSnow);
+      // Keep real visible ice and snow instead of painting every land pixel
+      // above one latitude. The former hard 66-degree cutoff produced a huge
+      // circular band around the globe that could be mistaken for lighting.
+      const polarSnow = absLat > 58 && visibleSnow;
       const satelliteArid = red > green * 1.03 && green > blue * 1.23 && red + green + blue > 205;
       if (polarSnow || peakSnow) data[pixel + 3] = 255;
-      else if (mountain > 0.39) data[pixel + 3] = 213;
+      else if (mountain > 0.36) data[pixel + 3] = 213;
       else if (satelliteArid && drynessScore(lon, lat) > 0.31) data[pixel + 3] = 85;
       else data[pixel + 3] = 42;
     }
@@ -146,8 +201,8 @@ const encoded = await page.evaluate(async ({ imageUrl, landFeatures }) => {
   context.putImageData(pixels, 0, 0);
   const blob = await new Promise((resolve, reject) => canvas.toBlob((value) => value ? resolve(value) : reject(new Error("WebP encoding failed")), "image/webp", 0.965));
   return new Uint8Array(await blob.arrayBuffer());
-}, { imageUrl: sourceUrl, landFeatures: collection.features });
+}, { imageUrl: sourceUrl, hypsometryUrl, landFeatures: collection.features });
 
 await browser.close();
 await writeFile(outputPath, encoded);
-console.log(JSON.stringify({ outputPath, bytes: encoded.byteLength, resolution: "8192x4096", terrainChannel: "alpha" }));
+console.log(JSON.stringify({ outputPath, bytes: encoded.byteLength, resolution: "8192x4096", terrainChannel: "alpha", hypsometry: Boolean(hypsometryPath) }));

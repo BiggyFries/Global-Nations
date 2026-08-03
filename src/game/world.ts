@@ -10,6 +10,8 @@ const VISUAL_HEIGHT = 1024;
 type Geometry = { type: "Polygon" | "MultiPolygon"; coordinates: number[][][] | number[][][][] };
 type RiverDefinition = { name: string; rank: number; points: Array<[lon: number, lat: number]> };
 type LakeDefinition = { name: string; lon: number; lat: number; lonRadius: number; latRadius: number };
+const atlasData = atlas as unknown as { objects: { land: never } };
+const LAND_FEATURES = (feature(atlas as never, atlasData.objects.land) as unknown as { features: Array<{ geometry: Geometry }> }).features;
 
 // Large inland bodies remain water in both gameplay and presentation. The
 // ellipses are deliberately conservative so nearby coastlines remain intact.
@@ -274,9 +276,7 @@ export function createWorld(seed = 42): WorldData {
   ctx.lineWidth = 2.2;
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
-  const atlasData = atlas as unknown as { objects: { land: never } };
-  const collection = feature(atlas as never, atlasData.objects.land) as unknown as { features: Array<{ geometry: Geometry }> };
-  for (const item of collection.features) {
+  for (const item of LAND_FEATURES) {
     const geometry = item.geometry;
     if (geometry.type === "Polygon") drawPolygon(ctx, geometry.coordinates as number[][][], VISUAL_WIDTH, VISUAL_HEIGHT);
     else for (const polygon of geometry.coordinates as number[][][][]) drawPolygon(ctx, polygon, VISUAL_WIDTH, VISUAL_HEIGHT);

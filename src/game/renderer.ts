@@ -13,6 +13,12 @@ const MAX_MISSILE_INSTANCES = 256;
 const MAX_ROUTE_SEGMENTS = 8192;
 const MAX_STRATEGIC_RANGE_SEGMENTS = 8192;
 const LABEL_UPDATE_SECONDS = 0.1;
+// One bounded regional export replaces magnified planet-wide pixels only at
+// maximum zoom. Fourteen degrees covers the closest camera footprint with a
+// feathered margin while retaining substantially more than one source pixel
+// per rendered pixel on ordinary laptop displays.
+const CLOSE_DETAIL_DEGREES = 14;
+const CLOSE_DETAIL_SIZE = 2048;
 const UP_VECTOR = new THREE.Vector3(0, 1, 0);
 const ROTATION_AXIS = new THREE.Vector3(0, 1, 0);
 
@@ -114,6 +120,14 @@ export class GlobeRenderer {
   private readonly terrainModeTexture: THREE.DataTexture;
   private readonly satelliteTexture: THREE.Texture;
   private highDetailTextureLoaded = false;
+  private readonly closeDetailCanvas: HTMLCanvasElement;
+  private readonly closeDetailTexture: THREE.CanvasTexture;
+  private closeDetailKey = "";
+  private closeDetailPendingKey = "";
+  private closeDetailLoadedTiles = 0;
+  private closeDetailFailed = false;
+  private closeDetailRequestId = 0;
+  private readonly closeDetailCache = new Map<string, HTMLImageElement>();
   private readonly ownerTexture: THREE.DataTexture;
   private readonly ownerPixels: Uint8Array;
   private readonly ownerTextureWidth: number;
@@ -187,6 +201,14 @@ export class GlobeRenderer {
     this.labelLayer.className = "label-layer";
     this.host.appendChild(this.labelLayer);
 
+    const imageryAttribution = document.createElement("a");
+    imageryAttribution.className = "imagery-attribution";
+    imageryAttribution.href = "https://goto.arcgisonline.com/maps/World_Imagery";
+    imageryAttribution.target = "_blank";
+    imageryAttribution.rel = "noreferrer";
+    imageryAttribution.textContent = "Close imagery: Esri, Vantor, Earthstar Geographics, GIS User Community";
+    this.host.appendChild(imageryAttribution);
+
     this.camera = new THREE.PerspectiveCamera(42, 1, 0.025, 100);
     this.camera.position.set(0, 0.42, 7.75);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -233,6 +255,23 @@ export class GlobeRenderer {
         () => detailLoader.dispose(),
       );
     }
+    // A single camera-centered regional image is requested only at maximum
+    // zoom. It supplies sharp, real source pixels across the whole visible
+    // horizon while the 16K atlas remains the immediate/offline fallback.
+    this.closeDetailCanvas = document.createElement("canvas");
+    this.closeDetailCanvas.width = CLOSE_DETAIL_SIZE;
+    this.closeDetailCanvas.height = CLOSE_DETAIL_SIZE;
+    this.closeDetailTexture = new THREE.CanvasTexture(this.closeDetailCanvas);
+    this.closeDetailTexture.colorSpace = THREE.SRGBColorSpace;
+    this.closeDetailTexture.wrapS = THREE.ClampToEdgeWrapping;
+    this.closeDetailTexture.wrapT = THREE.ClampToEdgeWrapping;
+    // This is a screen-scale regional image. Mip selection on the curved
+    // sphere over-blurred it at maximum zoom, so sample its source pixels
+    // directly and reserve mipmaps for the planet-wide atlases.
+    this.closeDetailTexture.minFilter = THREE.LinearFilter;
+    this.closeDetailTexture.magFilter = THREE.LinearFilter;
+    this.closeDetailTexture.generateMipmaps = false;
+    this.closeDetailTexture.anisotropy = Math.min(this.performanceMode ? 8 : 16, this.renderer.capabilities.getMaxAnisotropy());
     this.ownerTextureWidth = world.width * 2;
     this.ownerTextureHeight = world.height * 2;
     this.ownerPixels = new Uint8Array(this.ownerTextureWidth * this.ownerTextureHeight * 4);
@@ -255,8 +294,12 @@ export class GlobeRenderer {
         terrainModeMap: { value: this.terrainModeTexture },
         satelliteMap: { value: this.satelliteTexture },
         detailMap: detailTexture,
+        closeDetailMap: { value: this.closeDetailTexture },
         satelliteReady,
         detailReady,
+        closeDetailReady: { value: 0 },
+        closeDetailCenter: { value: new THREE.Vector2(0.5, 0.5) },
+        closeDetailSpan: { value: new THREE.Vector2(CLOSE_DETAIL_DEGREES / 360, CLOSE_DETAIL_DEGREES / 180) },
         ownerMap: { value: this.ownerTexture },
         time: { value: 0 },
         cameraDistance: { value: this.camera.position.length() },
@@ -286,9 +329,13 @@ export class GlobeRenderer {
         uniform sampler2D terrainModeMap;
         uniform sampler2D satelliteMap;
         uniform sampler2D detailMap;
+        uniform sampler2D closeDetailMap;
         uniform sampler2D ownerMap;
         uniform float satelliteReady;
         uniform float detailReady;
+        uniform float closeDetailReady;
+        uniform vec2 closeDetailCenter;
+        uniform vec2 closeDetailSpan;
         uniform float time;
         uniform float cameraDistance;
         uniform float showOwnership;
@@ -340,20 +387,123 @@ export class GlobeRenderer {
           return step(0.10, distance(a.rgb, b.rgb) + abs(a.a - b.a));
         }
 
+        vec4 terrainClassWeights(float code) {
+          float isLand = step(0.72, code);
+          float open = isLand * (1.0 - step(1.45, code));
+          float desert = step(1.45, code) * (1.0 - step(4.35, code));
+          float mountain = step(4.35, code) * (1.0 - step(5.55, code));
+          float snow = step(5.55, code);
+          return vec4(open, desert, mountain, snow);
+        }
+
+        float streamedWaterEvidence(vec3 sampleColor) {
+          float luminance = dot(sampleColor, vec3(0.299, 0.587, 0.114));
+          float blueLead = sampleColor.b - max(sampleColor.r, sampleColor.g);
+          float chromaticWater = smoothstep(0.0008, 0.006, blueLead);
+          float blackOcean = (1.0 - smoothstep(0.004, 0.020, luminance))
+            * smoothstep(-0.0002, 0.0018, blueLead);
+          return max(chromaticWater, blackOcean);
+        }
+
         void main() {
           vec4 terrain = texture2D(terrainMap, vUv);
           vec4 typedTerrain = texture2D(terrainModeMap, vUv);
           vec4 earth = texture2D(satelliteMap, vUv);
           vec4 own = vec4(0.0);
           float fallbackLand = step(0.004, vElevation);
-          float surfaceTypeCode = earth.a * 6.0;
-          float landMask = mix(fallbackLand, step(0.72, surfaceTypeCode), satelliteReady);
+          // Interpolate one-hot category weights rather than the numeric
+          // alpha codes. This antialiases real category boundaries without
+          // inventing Desert between Grassland and Mountain, and prevents an
+          // atlas cell from becoming a large square at maximum zoom.
+          vec2 atlasSize = vec2(8192.0, 4096.0);
+          vec2 categoryCoord = vUv * atlasSize - 0.5;
+          vec2 categoryBase = floor(categoryCoord);
+          vec2 categoryAmount = fract(categoryCoord);
+          vec2 categoryUv00 = (categoryBase + vec2(0.5, 0.5)) / atlasSize;
+          vec2 categoryUv10 = (categoryBase + vec2(1.5, 0.5)) / atlasSize;
+          vec2 categoryUv01 = (categoryBase + vec2(0.5, 1.5)) / atlasSize;
+          vec2 categoryUv11 = (categoryBase + vec2(1.5, 1.5)) / atlasSize;
+          vec4 category00 = terrainClassWeights(texture2D(satelliteMap, categoryUv00).a * 6.0);
+          vec4 category10 = terrainClassWeights(texture2D(satelliteMap, categoryUv10).a * 6.0);
+          vec4 category01 = terrainClassWeights(texture2D(satelliteMap, categoryUv01).a * 6.0);
+          vec4 category11 = terrainClassWeights(texture2D(satelliteMap, categoryUv11).a * 6.0);
+          vec4 satelliteCategoryWeights = mix(
+            mix(category00, category10, categoryAmount.x),
+            mix(category01, category11, categoryAmount.x),
+            categoryAmount.y
+          );
+          float surfaceTypeCode = texture2D(satelliteMap, categoryUv00).a * 6.0;
+          float satelliteLandMask = dot(satelliteCategoryWeights, vec4(1.0));
+          float landMask = mix(fallbackLand, satelliteLandMask, satelliteReady);
           float fallbackTypeCode = typedTerrain.a * 6.0;
           float typeCode = mix(fallbackTypeCode, surfaceTypeCode, satelliteReady);
+          vec4 fallbackCategoryWeights = terrainClassWeights(fallbackTypeCode);
+          vec4 categoryWeights = mix(fallbackCategoryWeights, satelliteCategoryWeights, satelliteReady);
           float riverMask = step(0.30, fallbackTypeCode) * step(fallbackTypeCode, 0.70);
           float closeDetail = 1.0 - smoothstep(3.42, 5.85, cameraDistance);
+          float streamedDetailBlend = 0.0;
           vec3 detail = vec3(0.0);
           if (cameraDistance < 5.85) detail = crystalDetail(normalize(vSurface));
+          // Build one exact geographic sample for both render modes. Sharing
+          // it makes Strategic Review inherit the same ridges, valleys, and
+          // coast detail as the satellite surface instead of using a separate
+          // blurry close-up pattern.
+          float closeDeltaU = vUv.x - closeDetailCenter.x;
+          closeDeltaU -= floor(closeDeltaU + 0.5);
+          vec2 closeUv = vec2(
+            closeDeltaU / closeDetailSpan.x + 0.5,
+            (vUv.y - closeDetailCenter.y) / closeDetailSpan.y + 0.5
+          );
+          vec2 closeEdgeDistance = min(closeUv, 1.0 - closeUv);
+          float closeInside = step(0.0, closeEdgeDistance.x) * step(0.0, closeEdgeDistance.y);
+          float closeFeather = smoothstep(0.0, 0.045, min(closeEdgeDistance.x, closeEdgeDistance.y));
+          float closeZoom = 1.0 - smoothstep(3.43, 3.82, cameraDistance);
+          float streamedCoverage = closeDetailReady * closeInside * closeFeather * closeZoom;
+          vec3 streamedSharp = vec3(0.0);
+          vec3 streamedCenter = vec3(0.0);
+          vec3 streamedEast = vec3(0.0);
+          vec3 streamedWest = vec3(0.0);
+          vec3 streamedNorth = vec3(0.0);
+          vec3 streamedSouth = vec3(0.0);
+          if (streamedCoverage > 0.0) {
+            vec2 closeTexel = vec2(1.0 / 2048.0);
+            streamedCenter = texture2D(closeDetailMap, closeUv).rgb;
+            streamedEast = texture2D(closeDetailMap, closeUv + vec2(closeTexel.x, 0.0)).rgb;
+            streamedWest = texture2D(closeDetailMap, closeUv - vec2(closeTexel.x, 0.0)).rgb;
+            streamedNorth = texture2D(closeDetailMap, closeUv + vec2(0.0, closeTexel.y)).rgb;
+            streamedSouth = texture2D(closeDetailMap, closeUv - vec2(0.0, closeTexel.y)).rgb;
+            vec3 streamedAverage = (streamedEast + streamedWest + streamedNorth + streamedSouth) * 0.25;
+            streamedSharp = clamp(streamedCenter + (streamedCenter - streamedAverage) * 0.88, 0.0, 1.0);
+          }
+          // Refine the atlas only where its own land mask reaches a coast or
+          // lake. This keeps dark forests intact while the photographic source
+          // supplies exact shorelines instead of broad hand-drawn lake masks.
+          float atlasLandMask = landMask;
+          float streamedWater = streamedWaterEvidence(streamedCenter) * 0.44
+            + streamedWaterEvidence(streamedEast) * 0.14
+            + streamedWaterEvidence(streamedWest) * 0.14
+            + streamedWaterEvidence(streamedNorth) * 0.14
+            + streamedWaterEvidence(streamedSouth) * 0.14;
+          float streamedCenterLuminance = dot(streamedCenter, vec3(0.299, 0.587, 0.114));
+          float darkKnownWater = (1.0 - smoothstep(0.004, 0.026, streamedCenterLuminance))
+            * (1.0 - smoothstep(0.22, 0.72, atlasLandMask));
+          streamedWater = max(streamedWater, darkKnownWater);
+          float streamedPhotographicLandMask = 1.0 - smoothstep(0.24, 0.70, streamedWater);
+          // Refine only atlas water and the narrow transition around it. This
+          // resolves real lake contours and tiny islands from the close source
+          // while never punching false holes into known interior land.
+          float waterOrCoastBand = 1.0 - smoothstep(0.56, 0.92, atlasLandMask);
+          landMask = mix(landMask, streamedPhotographicLandMask, streamedCoverage * waterOrCoastBand);
+          float categoryTotal = dot(categoryWeights, vec4(1.0));
+          vec4 normalizedCategoryWeights = mix(
+            vec4(1.0, 0.0, 0.0, 0.0),
+            categoryWeights / max(categoryTotal, 0.0001),
+            step(0.001, categoryTotal)
+          );
+          categoryWeights = normalizedCategoryWeights * landMask;
+          // Do not blend the near-black source ocean into a slightly
+          // antialiased land edge; that formed a false dark coastal "shadow."
+          streamedDetailBlend = streamedCoverage * landMask * streamedPhotographicLandMask;
           vec3 satelliteBase = terrain.rgb;
           if (terrainMode < 0.5) {
             vec3 surfaceCenter;
@@ -385,44 +535,82 @@ export class GlobeRenderer {
             float sourceSharpen = mix(0.48, 0.82, 1.0 - smoothstep(3.42, 4.75, cameraDistance));
             vec3 sharpenedEarth = clamp(surfaceCenter + (surfaceCenter - averageNeighbors) * sourceSharpen, 0.0, 1.0);
             satelliteBase = mix(terrain.rgb, sharpenedEarth, satelliteReady);
+            satelliteBase = mix(satelliteBase, streamedSharp, streamedDetailBlend);
             own = texture2D(ownerMap, vUv);
             // Blue Marble's near-black ocean can read as a day/night shadow
             // when wrapped around a sphere. Normalize all open water to the
             // same illuminated blue while retaining only subtle source detail.
             float oceanDetail = clamp(dot(satelliteBase, vec3(0.299, 0.587, 0.114)) * 5.0, 0.0, 1.0);
             vec3 unshadowedOcean = vec3(0.018, 0.145, 0.245) * (0.94 + oceanDetail * 0.12);
-            satelliteBase = mix(unshadowedOcean, satelliteBase, landMask);
+            // Preserve the real photographed color and shoreline of close
+            // lakes and coastal water. Only the planet-wide fallback ocean is
+            // normalized to prevent a false day/night shadow.
+            vec3 closeWater = mix(unshadowedOcean, streamedSharp, streamedCoverage * 0.92);
+            satelliteBase = mix(closeWater, satelliteBase, landMask);
           }
-          satelliteBase = mix(satelliteBase, vec3(0.014, 0.16, 0.27), riverMask * 0.92);
-          vec3 strategicColor = vec3(0.025, 0.205, 0.34);
-          if (typeCode > 5.55) strategicColor = vec3(0.91, 0.95, 0.98);
-          else if (typeCode > 4.35) strategicColor = vec3(0.42, 0.37, 0.32);
-          else if (typeCode > 1.45) strategicColor = vec3(0.83, 0.61, 0.25);
-          else if (landMask > 0.5) strategicColor = vec3(0.29, 0.55, 0.24);
-          strategicColor = mix(strategicColor, vec3(0.035, 0.39, 0.62), riverMask * 0.96);
+          satelliteBase = mix(satelliteBase, vec3(0.014, 0.16, 0.27), riverMask * landMask * 0.92);
+          vec3 strategicColor = vec3(0.025, 0.205, 0.34) * (1.0 - landMask)
+            + vec3(0.29, 0.55, 0.24) * categoryWeights.x
+            + vec3(0.83, 0.61, 0.25) * categoryWeights.y
+            + vec3(0.42, 0.37, 0.32) * categoryWeights.z
+            + vec3(0.91, 0.95, 0.98) * categoryWeights.w;
+          vec3 streamedStrategicWater = mix(vec3(0.025, 0.205, 0.34), streamedSharp, 0.84);
+          strategicColor = mix(
+            strategicColor,
+            streamedStrategicWater,
+            streamedCoverage * (1.0 - landMask) * 0.94
+          );
+          strategicColor = mix(strategicColor, vec3(0.035, 0.39, 0.62), riverMask * landMask * 0.96);
+          if (landMask > 0.5) {
+            // Keep the categorical hue, but emboss it with the exact same
+            // geographic pixels as Satellite view. This prevents a Mountain
+            // category from becoming a smooth painted slab: the Alps,
+            // Himalaya, Andes, valleys, and snow ridges remain visibly shared.
+            vec3 strategicReliefSource = mix(earth.rgb, streamedSharp, streamedDetailBlend);
+            float strategicLuminance = dot(strategicReliefSource, vec3(0.299, 0.587, 0.114));
+            vec2 strategicTexel = vec2(1.0 / 8192.0, 1.0 / 4096.0);
+            float strategicAverage = (
+              dot(texture2D(satelliteMap, vUv + vec2(strategicTexel.x, 0.0)).rgb, vec3(0.299, 0.587, 0.114))
+              + dot(texture2D(satelliteMap, vUv - vec2(strategicTexel.x, 0.0)).rgb, vec3(0.299, 0.587, 0.114))
+              + dot(texture2D(satelliteMap, vUv + vec2(0.0, strategicTexel.y)).rgb, vec3(0.299, 0.587, 0.114))
+              + dot(texture2D(satelliteMap, vUv - vec2(0.0, strategicTexel.y)).rgb, vec3(0.299, 0.587, 0.114))
+            ) * 0.25;
+            float photographicRelief = clamp(0.70 + strategicLuminance * 0.98 + (strategicLuminance - strategicAverage) * 2.6, 0.70, 1.34);
+            strategicColor *= photographicRelief;
+            // At maximum zoom the 500 m source carries substantially more
+            // information than the planet-wide category atlas. Preserve that
+            // real texture beneath a clear categorical tint so an 8K terrain
+            // cell can never appear as a large flat square.
+            strategicColor = mix(strategicColor, streamedSharp, streamedDetailBlend * 0.78);
+          }
           vec3 color = terrainMode > 0.5 ? strategicColor : satelliteBase;
-          if (terrainMode < 0.5) color = mix(color, sqrt(max(color, vec3(0.0))), mix(0.055, 0.31, landMask));
+          if (terrainMode < 0.5) {
+            float closeLandLift = mix(0.31, 0.075, streamedDetailBlend);
+            color = mix(color, sqrt(max(color, vec3(0.0))), mix(0.055, closeLandLift, landMask));
+          }
           if (terrainMode > 0.5) {
-            if (typeCode > 4.45 && typeCode < 5.55) color *= 0.84 + smoothstep(0.35, 0.92, vElevation) * 0.18;
-            else if (typeCode > 5.55) color = mix(color, vec3(0.94, 0.98, 1.0), 0.42);
+            color *= mix(1.0, 0.84 + smoothstep(0.35, 0.92, vElevation) * 0.18, categoryWeights.z);
+            color = mix(color, vec3(0.94, 0.98, 1.0), categoryWeights.w * 0.42);
             color *= 1.08;
           }
           // The 8K source supplies the real geography. At close zoom, a
           // derivative-gated, spherical high-frequency reconstruction restores
           // natural ground texture between source pixels without allocating a
           // planet-sized 64K raster or streaming hundreds of terrain tiles.
-          float macroDetail = closeDetail * (detail.x * 0.052 + detail.y * 0.038);
-          float grainDetail = (1.0 - smoothstep(3.40, 4.35, cameraDistance)) * detail.z;
-          float terrainStrength = typeCode > 4.35 && typeCode < 5.55 ? 1.48 : typeCode > 5.55 ? 0.55 : 1.0;
+          float reconstructedWeight = 1.0 - streamedDetailBlend * 0.62;
+          float macroDetail = closeDetail * reconstructedWeight * (detail.x * 0.052 + detail.y * 0.038);
+          float grainDetail = (1.0 - smoothstep(3.40, 4.35, cameraDistance)) * reconstructedWeight * detail.z;
+          float terrainStrength = mix(1.0, 1.48, categoryWeights.z);
+          terrainStrength = mix(terrainStrength, 0.55, categoryWeights.w);
           color *= 1.0 + landMask * terrainStrength * (macroDetail + grainDetail * 0.062);
           if (terrainMode > 0.5) {
             // Strategic colors remain categorical, but retain the exact same
             // high-resolution landform grain as the photographic surface.
-            color = mix(color, color * (0.91 + detail.x * 0.13 + detail.z * 0.055), landMask * closeDetail * 0.72);
+            color = mix(color, color * (0.91 + detail.x * 0.13 + detail.z * 0.055), landMask * closeDetail * reconstructedWeight * 0.72);
           } else {
-            float dryWeight = step(1.45, typeCode) * (1.0 - step(2.55, typeCode));
-            float mountainWeight = step(4.35, typeCode) * (1.0 - step(5.55, typeCode));
-            float openWeight = landMask * (1.0 - dryWeight) * (1.0 - mountainWeight) * (1.0 - step(5.55, typeCode));
+            float dryWeight = categoryWeights.y;
+            float mountainWeight = categoryWeights.z;
+            float openWeight = categoryWeights.x;
             color += closeDetail * (
               openWeight * vec3(-0.012, 0.026, -0.014) * detail.y
               + dryWeight * vec3(0.035, 0.018, -0.022) * detail.x
@@ -434,7 +622,7 @@ export class GlobeRenderer {
           // bounded erosion/ridge octave from the same sphere-anchored field
           // so the surface gains crisp local structure instead of exposing
           // magnified source texels. This fades out before normal battle zoom.
-          float ultraClose = 1.0 - smoothstep(3.42, 3.76, cameraDistance);
+          float ultraClose = (1.0 - smoothstep(3.42, 3.76, cameraDistance)) * reconstructedWeight;
           float erosion = detail.x * 0.48 + detail.y * 0.34 + detail.z * 0.18;
           float smallRidges = pow(1.0 - abs(detail.x), 3.0) - 0.36;
           float ultraStrength = typeCode > 4.35 && typeCode < 5.55 ? 0.31 : typeCode > 5.55 ? 0.11 : 0.20;
@@ -481,17 +669,21 @@ export class GlobeRenderer {
             color = mix(color, borderColor, edge * (own.a > 0.60 && own.a < 0.70 ? 0.26 : 0.16));
           }
 
-          float waveA = sin(vUv.x * 214.0 + vUv.y * 83.0 + time * 0.7);
-          float waveB = sin(vUv.x * 121.0 - vUv.y * 137.0 - time * 0.43);
-          float waveC = sin(vUv.x * 391.0 + vUv.y * 257.0 + time * 1.05);
+          // Anchor water motion in 3D surface space. Longitude UVs converge at
+          // the poles and previously turned ordinary wave bands into radial
+          // dark spokes that could be mistaken for a globe shadow.
+          vec3 wavePoint = normalize(vSurface);
+          float waveA = sin(dot(wavePoint, vec3(113.0, 61.0, 83.0)) + time * 0.7);
+          float waveB = sin(dot(wavePoint, vec3(-79.0, 127.0, 47.0)) - time * 0.43);
+          float waveC = sin(dot(wavePoint, vec3(157.0, -53.0, 101.0)) + time * 1.05);
           float waves = waveA * 0.46 + waveB * 0.36 + waveC * 0.18;
-          color *= 1.0 + (1.0 - landMask) * waves * 0.038;
+          color *= 1.0 + (1.0 - landMask) * waves * 0.018;
           // The globe is deliberately unlit. Brightness never depends on a sun,
           // camera angle, surface normal, or which side of Earth is visible.
           // Elevation remains geometric and water keeps a tiny animated color
           // variation, but neither can cast or imitate a hemispheric shadow.
           float relief = mix(0.98, 1.06, smoothstep(0.2, 0.9, vElevation));
-          color *= 1.18;
+          color *= mix(1.18, 1.035, streamedCoverage);
           color *= mix(1.0, relief, landMask);
           color += (1.0 - landMask) * vec3(0.002, 0.007, 0.014);
           gl_FragColor = vec4(color, 1.0);
@@ -1235,6 +1427,86 @@ export class GlobeRenderer {
     }
   }
 
+  private loadCloseDetailImage(west: number, south: number, east: number, north: number): Promise<HTMLImageElement> {
+    const key = `${west}:${south}:${east}:${north}`;
+    const cached = this.closeDetailCache.get(key);
+    if (cached) {
+      this.closeDetailCache.delete(key);
+      this.closeDetailCache.set(key, cached);
+      return Promise.resolve(cached);
+    }
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.crossOrigin = "anonymous";
+      image.decoding = "async";
+      image.onload = () => {
+        this.closeDetailCache.set(key, image);
+        // Regional exports are large, so retain only the two most recent
+        // views. The current canvas remains valid after an image is evicted.
+        while (this.closeDetailCache.size > 2) {
+          const oldest = this.closeDetailCache.keys().next().value as string | undefined;
+          if (!oldest) break;
+          this.closeDetailCache.delete(oldest);
+        }
+        resolve(image);
+      };
+      image.onerror = () => reject(new Error(`Close-detail imagery ${key} could not be loaded`));
+      const parameters = new URLSearchParams({
+        bbox: `${west},${south},${east},${north}`,
+        bboxSR: "4326",
+        size: `${CLOSE_DETAIL_SIZE},${CLOSE_DETAIL_SIZE}`,
+        imageSR: "4326",
+        format: "jpg",
+        f: "image",
+      });
+      image.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?${parameters}`;
+    });
+  }
+
+  private updateCloseDetailMosaic(): void {
+    const distance = this.camera.position.length();
+    if (distance > 3.92) return;
+    const direction = this.camera.position.clone().normalize();
+    const lon = Math.atan2(direction.x, direction.z) * 180 / Math.PI;
+    const lat = Math.asin(THREE.MathUtils.clamp(direction.y, -1, 1)) * 180 / Math.PI;
+    const half = CLOSE_DETAIL_DEGREES / 2;
+    const quantize = CLOSE_DETAIL_DEGREES / 8;
+    const centerLon = Math.round(lon / quantize) * quantize;
+    const centerLat = THREE.MathUtils.clamp(Math.round(lat / quantize) * quantize, -90 + half, 90 - half);
+    const west = centerLon - half;
+    const east = centerLon + half;
+    const south = centerLat - half;
+    const north = centerLat + half;
+    const key = `${west}:${south}:${east}:${north}`;
+    if (key === this.closeDetailKey || key === this.closeDetailPendingKey) return;
+
+    this.closeDetailPendingKey = key;
+    const requestId = ++this.closeDetailRequestId;
+    void this.loadCloseDetailImage(west, south, east, north).then((image) => {
+      if (requestId !== this.closeDetailRequestId) return;
+      const context = this.closeDetailCanvas.getContext("2d", { alpha: false });
+      if (!context) throw new Error("Unable to prepare the close-detail globe mosaic");
+      context.drawImage(image, 0, 0, CLOSE_DETAIL_SIZE, CLOSE_DETAIL_SIZE);
+      this.closeDetailTexture.needsUpdate = true;
+      const uniforms = (this.globe.material as THREE.ShaderMaterial).uniforms;
+      uniforms.closeDetailCenter.value.set(
+        THREE.MathUtils.euclideanModulo((centerLon + 180) / 360, 1),
+        (centerLat + 90) / 180,
+      );
+      uniforms.closeDetailReady.value = 1;
+      this.closeDetailKey = key;
+      this.closeDetailPendingKey = "";
+      this.closeDetailLoadedTiles = 1;
+      this.closeDetailFailed = false;
+    }).catch(() => {
+      if (requestId !== this.closeDetailRequestId) return;
+      this.closeDetailPendingKey = "";
+      this.closeDetailLoadedTiles = 0;
+      this.closeDetailFailed = true;
+      // Keep the 16K planet texture active as the graceful offline fallback.
+    });
+  }
+
   resize(): void {
     const width = Math.max(1, this.host.clientWidth);
     const height = Math.max(1, this.host.clientHeight);
@@ -1245,6 +1517,7 @@ export class GlobeRenderer {
 
   render(timeSeconds: number, summary: GameSummary): void {
     this.controls.update();
+    this.updateCloseDetailMosaic();
     const globeUniforms = (this.globe.material as THREE.ShaderMaterial).uniforms;
     globeUniforms.time.value = timeSeconds;
     globeUniforms.cameraDistance.value = this.camera.position.length();
@@ -1263,7 +1536,7 @@ export class GlobeRenderer {
     this.renderer.render(this.scene, this.camera);
   }
 
-  performanceProfile(): { pixelRatio: number; ownershipTextureUploads: number; ownershipTexture: string; terrainModeTexture: string; satelliteTexture: string; highDetailTexture: string; globeSegments: string; earthTexture: string; packedElevation: boolean; performanceMode: boolean; targetFps: number; drawCalls: number; geometries: number; shadowMapsEnabled: boolean; viewDependentSurfaceLighting: boolean; atmosphereShell: boolean } {
+  performanceProfile(): { pixelRatio: number; ownershipTextureUploads: number; ownershipTexture: string; terrainModeTexture: string; satelliteTexture: string; highDetailTexture: string; streamedCloseDetail: string; streamedCloseTiles: number; streamedCloseState: "idle" | "loading" | "ready" | "fallback"; globeSegments: string; earthTexture: string; packedElevation: boolean; performanceMode: boolean; targetFps: number; drawCalls: number; geometries: number; shadowMapsEnabled: boolean; viewDependentSurfaceLighting: boolean; atmosphereShell: boolean } {
     return {
       pixelRatio: this.renderer.getPixelRatio(),
       ownershipTextureUploads: this.ownershipTextureUploads,
@@ -1271,6 +1544,12 @@ export class GlobeRenderer {
       terrainModeTexture: `${Math.min(2048, this.world.visualWidth ?? this.world.width)}x${Math.min(1024, this.world.visualHeight ?? this.world.height)}`,
       satelliteTexture: "8192x4096 RGBA unified satellite and strategic atlas",
       highDetailTexture: this.highDetailTextureLoaded ? "16384x8192 GPU-compressed KTX2" : "8192x4096 fallback",
+      streamedCloseDetail: "Esri World Imagery regional export (2048x2048, 14-degree close view)",
+      streamedCloseTiles: this.closeDetailLoadedTiles,
+      // A previously loaded region remains usable as a fallback, but it must
+      // not report ready while the camera's newly requested region is still
+      // loading. Visual tests and the UI can now wait for the correct view.
+      streamedCloseState: this.closeDetailPendingKey ? "loading" : this.closeDetailKey ? "ready" : this.closeDetailFailed ? "fallback" : "idle",
       globeSegments: this.globeSegments,
       earthTexture: `${this.world.visualWidth ?? this.world.width}x${this.world.visualHeight ?? this.world.height}`,
       packedElevation: true,
