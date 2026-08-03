@@ -100,6 +100,11 @@ await first.waitForTimeout(350);
 await first.screenshot({ path: `${out}/strategic-review.png` });
 const strategic = await first.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (strategic.graphics.castShadows !== false
+  || strategic.graphics.atmosphereShell !== false
+  || strategic.graphics.viewDependentSurfaceLighting !== false
+  || strategic.performance.shadowMapsEnabled !== false
+  || strategic.performance.atmosphereShell !== false
+  || strategic.performance.viewDependentSurfaceLighting !== false
   || strategic.graphics.globeIllumination !== "constant unlit color; no sun, normal, view-angle, or rim brightness"
   || !strategic.graphics.oceanIllumination?.startsWith("normalized unshadowed blue")
   || strategic.viewMode !== "strategic-review") throw new Error("Strategic Review or shadow-free illumination profile failed");

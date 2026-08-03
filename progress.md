@@ -1,5 +1,14 @@
 Original prompt: PLEASE IMPLEMENT THIS PLAN: Global Nations — a deterministic desktop-browser globe RTS with up to 100 human or AI nations, distinct tribes, terrain combat, encirclement, construction, Wonders, diplomacy, technology, nuclear missiles, SAM interception, fallout, single-player presets, tutorials, saves, and multiplayer-ready architecture.
 
+## 2026-08-03 — Definitive shadow removal
+
+- Traced the remaining apparent globe shadow to a separate view-dependent atmosphere shell. The Earth surface shader itself was already unlit, but the shell still applied a blue/dark rim based on the camera angle.
+- Removed the atmosphere shell entirely and explicitly disabled lights, tone mapping, fog, and shadow maps for the globe material so no camera rotation can dim a hemisphere.
+- Added `atmosphereShell`, `viewDependentSurfaceLighting`, and `shadowMapsEnabled` diagnostics to `render_game_to_text()` / the renderer profile, plus browser assertions that fail if any shadow path is reintroduced.
+- Inspected matched before/after captures and the complete 36-view globe matrix across six world regions, three zoom distances, and satellite/Strategic Review modes. The former blue rim is absent at every angle; console errors are empty.
+- Validation: production build passes; all 56 deterministic tests pass; the prescribed Playwright interaction loop passes with readable text state and no error artifact; current-feature gameplay regression passes; consumer-laptop performance remains bounded at 28 geometries with the 16K compressed texture loaded.
+- Independent verification passed the shadow gate across all 36 captures. The broader high-fidelity goal remains open: max-close satellite terrain still needs sharper source detail, the close-region test points for Japan/Indonesia and the Andes need to land on visible terrain, and Strategic Review mountain boundaries need closer ridge-level correspondence.
+
 ## 2026-07-22
 
 - Started a greenfield TypeScript/Vite/Three.js implementation.

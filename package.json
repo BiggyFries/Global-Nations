@@ -12,6 +12,7 @@
     "test:scale": "node scripts/scale-smoke.mjs",
     "test:interactions": "node scripts/interaction-upgrade.mjs",
     "test:current": "node scripts/current-feature-smoke.mjs",
+    "test:fidelity": "node scripts/globe-fidelity-smoke.mjs",
     "test:performance": "node scripts/performance-smoke.mjs",
     "test:public": "node scripts/public-smoke.mjs"
   },

@@ -87,7 +87,7 @@ if (visualProfile.forestCells !== 0 || visualProfile.visualForestCells !== 0) th
 if (visualProfile.tundraCells !== 0 || visualProfile.visualTundraCells !== 0) throw new Error(`Tundra must be fully replaced by Snow: ${JSON.stringify(visualProfile)}`);
 if (visualProfile.mountainCells < 1000 || visualProfile.visualMountainCells < 10000) throw new Error(`Mountain coverage is too sparse: ${JSON.stringify(visualProfile)}`);
 if (JSON.stringify(visualProfile.activeKinds) !== JSON.stringify([0, 1, 2, 5, 6])) throw new Error(`Unexpected active terrain categories: ${JSON.stringify(visualProfile)}`);
-if (visualProfile.minZoom > 3.4 || visualProfile.maxZoom < 15.5 || visualProfile.pixelRatio < 1 || visualProfile.pixelRatio > 1.75 || !["384x192", "512x256"].includes(visualProfile.globeSegments) || visualProfile.ownershipTexture !== "1920x960" || !visualProfile.packedElevation) throw new Error(`Zoom or performance profile regression: ${JSON.stringify(visualProfile)}`);
+if (visualProfile.minZoom > 3.4 || visualProfile.maxZoom < 15.5 || visualProfile.pixelRatio < 1.5 || visualProfile.pixelRatio > 2 || !["768x384", "1024x512"].includes(visualProfile.globeSegments) || visualProfile.ownershipTexture !== "1920x960" || !visualProfile.packedElevation) throw new Error(`Zoom or performance profile regression: ${JSON.stringify(visualProfile)}`);
 
 const geographyAndHud = await page.evaluate(() => {
   const state = JSON.parse(window.render_game_to_text());
@@ -101,7 +101,13 @@ const geographyAndHud = await page.evaluate(() => {
 if (geographyAndHud.rivers.connectedToWaterCount !== geographyAndHud.rivers.count || geographyAndHud.lakes.count < 10) {
   throw new Error(`Water geography is incomplete: ${JSON.stringify(geographyAndHud)}`);
 }
-if (geographyAndHud.terrain.forest !== 0 || geographyAndHud.terrain.tundra !== 0 || geographyAndHud.graphics.simulatedSun !== false || geographyAndHud.graphics.globeIllumination !== "uniform") {
+if (geographyAndHud.terrain.forest !== 0
+  || geographyAndHud.terrain.tundra !== 0
+  || geographyAndHud.graphics.simulatedSun !== false
+  || geographyAndHud.graphics.castShadows !== false
+  || geographyAndHud.graphics.atmosphereShell !== false
+  || geographyAndHud.graphics.viewDependentSurfaceLighting !== false
+  || geographyAndHud.graphics.globeIllumination !== "constant unlit color; no sun, normal, view-angle, or rim brightness") {
   throw new Error(`Terrain removal or equal illumination failed: ${JSON.stringify(geographyAndHud)}`);
 }
 await page.hover("#hud-population-resource");

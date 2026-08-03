@@ -245,6 +245,8 @@ window.render_game_to_text = (): string => {
     graphics: {
       simulatedSun: false,
       castShadows: false,
+      atmosphereShell: false,
+      viewDependentSurfaceLighting: false,
       globeIllumination: "constant unlit color; no sun, normal, view-angle, or rim brightness",
       oceanIllumination: "normalized unshadowed blue with non-directional animated surface variation",
       nationOverlay: "color-and-unique-pattern",

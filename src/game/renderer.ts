@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { KTX2Loader } from "three/addons/loaders/KTX2Loader.js";
 import { TERRAIN_INFO } from "./data";
 import { TerrainKind, type AttackFront, type Building, type BuildingType, type EncirclementStatus, type GameSummary, type Missile, type MissileKind, type Nation, type NavalExpedition, type TradeShip, type Warship, type WorldData } from "./types";
 import { cellToLonLat, lonLatToCell, neighbors } from "./world";
@@ -112,6 +113,7 @@ export class GlobeRenderer {
   private readonly terrainTexture: THREE.DataTexture;
   private readonly terrainModeTexture: THREE.DataTexture;
   private readonly satelliteTexture: THREE.Texture;
+  private highDetailTextureLoaded = false;
   private readonly ownerTexture: THREE.DataTexture;
   private readonly ownerPixels: Uint8Array;
   private readonly ownerTextureWidth: number;
@@ -162,7 +164,10 @@ export class GlobeRenderer {
     const hardwareThreads = navigator.hardwareConcurrency || 8;
     this.performanceMode = deviceMemory <= 8 || hardwareThreads <= 8;
     this.targetFps = this.performanceMode ? 24 : 30;
-    const globeWidthSegments = this.performanceMode ? 384 : 512;
+    // One adaptive globe mesh stays cheaper than terrain tiles, while the
+    // denser tessellation prevents close strategic views from collapsing into
+    // a handful of visibly faceted elevation plates.
+    const globeWidthSegments = this.performanceMode ? 768 : 1024;
     const globeHeightSegments = globeWidthSegments / 2;
     this.globeSegments = `${globeWidthSegments}x${globeHeightSegments}`;
     document.documentElement.classList.toggle("performance-mode", this.performanceMode);
@@ -170,7 +175,7 @@ export class GlobeRenderer {
     this.renderer.shadowMap.enabled = false;
     // Render above CSS-pixel resolution even on 1× displays so coastlines,
     // borders, labels, and ownership shaders remain clean at close zoom.
-    this.renderer.setPixelRatio(this.performanceMode ? 1.25 : 1.5);
+    this.renderer.setPixelRatio(this.performanceMode ? 1.5 : Math.min(2, Math.max(1.75, window.devicePixelRatio || 1)));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.42;
@@ -197,14 +202,37 @@ export class GlobeRenderer {
     this.terrainModeTexture = this.createTerrainModeTexture();
     const satelliteReady = { value: 0 };
     this.satelliteTexture = new THREE.TextureLoader().load(
-      `${import.meta.env.BASE_URL}assets/nasa-blue-marble-4096.jpg`,
+      `${import.meta.env.BASE_URL}assets/nasa-earth-strategic-8192.webp`,
       () => { satelliteReady.value = 1; },
     );
     this.satelliteTexture.colorSpace = THREE.SRGBColorSpace;
     this.satelliteTexture.wrapS = THREE.RepeatWrapping;
     this.satelliteTexture.minFilter = THREE.LinearMipmapLinearFilter;
     this.satelliteTexture.magFilter = THREE.LinearFilter;
-    this.satelliteTexture.anisotropy = Math.min(this.performanceMode ? 2 : 4, this.renderer.capabilities.getMaxAnisotropy());
+    this.satelliteTexture.generateMipmaps = true;
+    this.satelliteTexture.premultiplyAlpha = false;
+    this.satelliteTexture.anisotropy = Math.min(this.performanceMode ? 8 : 16, this.renderer.capabilities.getMaxAnisotropy());
+    const detailTexture = { value: this.satelliteTexture };
+    const detailReady = { value: 0 };
+    if (this.renderer.capabilities.maxTextureSize >= 16384) {
+      const detailLoader = new KTX2Loader()
+        .setTranscoderPath(`${import.meta.env.BASE_URL}assets/basis/`)
+        .detectSupport(this.renderer);
+      detailLoader.load(
+        `${import.meta.env.BASE_URL}assets/nasa-earth-detail-16384.ktx2`,
+        (texture) => {
+          texture.colorSpace = THREE.SRGBColorSpace;
+          texture.wrapS = THREE.RepeatWrapping;
+          texture.anisotropy = Math.min(this.performanceMode ? 8 : 16, this.renderer.capabilities.getMaxAnisotropy());
+          detailTexture.value = texture;
+          detailReady.value = 1;
+          this.highDetailTextureLoaded = true;
+          detailLoader.dispose();
+        },
+        undefined,
+        () => detailLoader.dispose(),
+      );
+    }
     this.ownerTextureWidth = world.width * 2;
     this.ownerTextureHeight = world.height * 2;
     this.ownerPixels = new Uint8Array(this.ownerTextureWidth * this.ownerTextureHeight * 4);
@@ -216,13 +244,22 @@ export class GlobeRenderer {
     this.ownerTexture.magFilter = THREE.LinearFilter;
 
     const material = new THREE.ShaderMaterial({
+      // The globe is a cartographic game surface, not a day/night model.
+      // Keep it completely independent of scene lights and post-lighting tone
+      // mapping so rotating the camera can never dim a hemisphere.
+      lights: false,
+      toneMapped: false,
+      fog: false,
       uniforms: {
         terrainMap: { value: this.terrainTexture },
         terrainModeMap: { value: this.terrainModeTexture },
         satelliteMap: { value: this.satelliteTexture },
+        detailMap: detailTexture,
         satelliteReady,
+        detailReady,
         ownerMap: { value: this.ownerTexture },
         time: { value: 0 },
+        cameraDistance: { value: this.camera.position.length() },
         showOwnership: { value: 1 },
         terrainMode: { value: 0 },
         ownerTexel: { value: new THREE.Vector2(1 / this.ownerTextureWidth, 1 / this.ownerTextureHeight) },
@@ -231,8 +268,10 @@ export class GlobeRenderer {
         uniform sampler2D terrainMap;
         varying vec2 vUv;
         varying float vElevation;
+        varying vec3 vSurface;
         void main() {
           vUv = uv;
+          vSurface = normalize(position);
           vElevation = texture2D(terrainMap, uv).a;
           float relief = pow(max(0.0, vElevation), 1.42);
           // Roughly twenty times real-world relief: unmistakable at close zoom
@@ -246,14 +285,56 @@ export class GlobeRenderer {
         uniform sampler2D terrainMap;
         uniform sampler2D terrainModeMap;
         uniform sampler2D satelliteMap;
+        uniform sampler2D detailMap;
         uniform sampler2D ownerMap;
         uniform float satelliteReady;
+        uniform float detailReady;
         uniform float time;
+        uniform float cameraDistance;
         uniform float showOwnership;
         uniform float terrainMode;
         uniform vec2 ownerTexel;
         varying vec2 vUv;
         varying float vElevation;
+        varying vec3 vSurface;
+
+        float crystalHash(vec3 point) {
+          point = fract(point * 0.1031);
+          point += dot(point, point.yzx + 33.33);
+          return fract((point.x + point.y) * point.z);
+        }
+
+        float crystalNoise(vec3 point) {
+          vec3 cell = floor(point);
+          vec3 amount = fract(point);
+          amount = amount * amount * (3.0 - 2.0 * amount);
+          float n000 = crystalHash(cell);
+          float n100 = crystalHash(cell + vec3(1.0, 0.0, 0.0));
+          float n010 = crystalHash(cell + vec3(0.0, 1.0, 0.0));
+          float n110 = crystalHash(cell + vec3(1.0, 1.0, 0.0));
+          float n001 = crystalHash(cell + vec3(0.0, 0.0, 1.0));
+          float n101 = crystalHash(cell + vec3(1.0, 0.0, 1.0));
+          float n011 = crystalHash(cell + vec3(0.0, 1.0, 1.0));
+          float n111 = crystalHash(cell + vec3(1.0, 1.0, 1.0));
+          float lower = mix(mix(n000, n100, amount.x), mix(n010, n110, amount.x), amount.y);
+          float upper = mix(mix(n001, n101, amount.x), mix(n011, n111, amount.x), amount.y);
+          return mix(lower, upper, amount.z) * 2.0 - 1.0;
+        }
+
+        vec3 crystalDetail(vec3 point) {
+          mat3 rotateScale = mat3(
+            0.00, 1.60, 1.28,
+            -1.54, 0.68, -1.12,
+            -1.34, -0.96, 1.15
+          );
+          vec3 firstPoint = point * 1750.0;
+          float landform = crystalNoise(firstPoint);
+          vec3 secondPoint = rotateScale * firstPoint + vec3(17.0, -31.0, 11.0);
+          float strata = crystalNoise(secondPoint);
+          vec3 thirdPoint = rotateScale * secondPoint + vec3(-47.0, 19.0, 53.0);
+          float grain = crystalNoise(thirdPoint);
+          return vec3(landform, strata, grain);
+        }
 
         float ownerDelta(vec4 a, vec4 b) {
           return step(0.10, distance(a.rgb, b.rgb) + abs(a.a - b.a));
@@ -262,13 +343,48 @@ export class GlobeRenderer {
         void main() {
           vec4 terrain = texture2D(terrainMap, vUv);
           vec4 typedTerrain = texture2D(terrainModeMap, vUv);
+          vec4 earth = texture2D(satelliteMap, vUv);
           vec4 own = vec4(0.0);
-          float landMask = step(0.004, vElevation);
-          float typeCode = typedTerrain.a * 6.0;
-          float riverMask = step(0.30, typeCode) * step(typeCode, 0.70);
+          float fallbackLand = step(0.004, vElevation);
+          float surfaceTypeCode = earth.a * 6.0;
+          float landMask = mix(fallbackLand, step(0.72, surfaceTypeCode), satelliteReady);
+          float fallbackTypeCode = typedTerrain.a * 6.0;
+          float typeCode = mix(fallbackTypeCode, surfaceTypeCode, satelliteReady);
+          float riverMask = step(0.30, fallbackTypeCode) * step(fallbackTypeCode, 0.70);
+          float closeDetail = 1.0 - smoothstep(3.42, 5.85, cameraDistance);
+          vec3 detail = vec3(0.0);
+          if (cameraDistance < 5.85) detail = crystalDetail(normalize(vSurface));
           vec3 satelliteBase = terrain.rgb;
           if (terrainMode < 0.5) {
-            satelliteBase = mix(terrain.rgb, texture2D(satelliteMap, vUv).rgb, satelliteReady);
+            vec3 surfaceCenter;
+            vec3 averageNeighbors;
+            if (detailReady > 0.5) {
+              // KTX2 compressed textures keep their source scanline order.
+              // Flip only this sample path; the browser-decoded RGBA atlas
+              // follows normal Three.js image-texture orientation.
+              vec2 detailUv = vec2(vUv.x, 1.0 - vUv.y);
+              vec2 surfaceTexel = vec2(1.0 / 16384.0, 1.0 / 8192.0);
+              detailUv += detail.xy * surfaceTexel * closeDetail * 0.82;
+              surfaceCenter = texture2D(detailMap, detailUv).rgb;
+              averageNeighbors = (
+                texture2D(detailMap, detailUv + vec2(surfaceTexel.x, 0.0)).rgb
+                + texture2D(detailMap, detailUv - vec2(surfaceTexel.x, 0.0)).rgb
+                + texture2D(detailMap, detailUv + vec2(0.0, surfaceTexel.y)).rgb
+                + texture2D(detailMap, detailUv - vec2(0.0, surfaceTexel.y)).rgb
+              ) * 0.25;
+            } else {
+              vec2 surfaceTexel = vec2(1.0 / 8192.0, 1.0 / 4096.0);
+              surfaceCenter = earth.rgb;
+              averageNeighbors = (
+                texture2D(satelliteMap, vUv + vec2(surfaceTexel.x, 0.0)).rgb
+                + texture2D(satelliteMap, vUv - vec2(surfaceTexel.x, 0.0)).rgb
+                + texture2D(satelliteMap, vUv + vec2(0.0, surfaceTexel.y)).rgb
+                + texture2D(satelliteMap, vUv - vec2(0.0, surfaceTexel.y)).rgb
+              ) * 0.25;
+            }
+            float sourceSharpen = mix(0.48, 0.82, 1.0 - smoothstep(3.42, 4.75, cameraDistance));
+            vec3 sharpenedEarth = clamp(surfaceCenter + (surfaceCenter - averageNeighbors) * sourceSharpen, 0.0, 1.0);
+            satelliteBase = mix(terrain.rgb, sharpenedEarth, satelliteReady);
             own = texture2D(ownerMap, vUv);
             // Blue Marble's near-black ocean can read as a day/night shadow
             // when wrapped around a sphere. Normalize all open water to the
@@ -278,12 +394,53 @@ export class GlobeRenderer {
             satelliteBase = mix(unshadowedOcean, satelliteBase, landMask);
           }
           satelliteBase = mix(satelliteBase, vec3(0.014, 0.16, 0.27), riverMask * 0.92);
-          vec3 color = terrainMode > 0.5 ? mix(typedTerrain.rgb, terrain.rgb, landMask * 0.08) : satelliteBase;
+          vec3 strategicColor = vec3(0.025, 0.205, 0.34);
+          if (typeCode > 5.55) strategicColor = vec3(0.91, 0.95, 0.98);
+          else if (typeCode > 4.35) strategicColor = vec3(0.42, 0.37, 0.32);
+          else if (typeCode > 1.45) strategicColor = vec3(0.83, 0.61, 0.25);
+          else if (landMask > 0.5) strategicColor = vec3(0.29, 0.55, 0.24);
+          strategicColor = mix(strategicColor, vec3(0.035, 0.39, 0.62), riverMask * 0.96);
+          vec3 color = terrainMode > 0.5 ? strategicColor : satelliteBase;
           if (terrainMode < 0.5) color = mix(color, sqrt(max(color, vec3(0.0))), mix(0.055, 0.31, landMask));
           if (terrainMode > 0.5) {
             if (typeCode > 4.45 && typeCode < 5.55) color *= 0.84 + smoothstep(0.35, 0.92, vElevation) * 0.18;
             else if (typeCode > 5.55) color = mix(color, vec3(0.94, 0.98, 1.0), 0.42);
             color *= 1.08;
+          }
+          // The 8K source supplies the real geography. At close zoom, a
+          // derivative-gated, spherical high-frequency reconstruction restores
+          // natural ground texture between source pixels without allocating a
+          // planet-sized 64K raster or streaming hundreds of terrain tiles.
+          float macroDetail = closeDetail * (detail.x * 0.052 + detail.y * 0.038);
+          float grainDetail = (1.0 - smoothstep(3.40, 4.35, cameraDistance)) * detail.z;
+          float terrainStrength = typeCode > 4.35 && typeCode < 5.55 ? 1.48 : typeCode > 5.55 ? 0.55 : 1.0;
+          color *= 1.0 + landMask * terrainStrength * (macroDetail + grainDetail * 0.062);
+          if (terrainMode > 0.5) {
+            // Strategic colors remain categorical, but retain the exact same
+            // high-resolution landform grain as the photographic surface.
+            color = mix(color, color * (0.91 + detail.x * 0.13 + detail.z * 0.055), landMask * closeDetail * 0.72);
+          } else {
+            float dryWeight = step(1.45, typeCode) * (1.0 - step(2.55, typeCode));
+            float mountainWeight = step(4.35, typeCode) * (1.0 - step(5.55, typeCode));
+            float openWeight = landMask * (1.0 - dryWeight) * (1.0 - mountainWeight) * (1.0 - step(5.55, typeCode));
+            color += closeDetail * (
+              openWeight * vec3(-0.012, 0.026, -0.014) * detail.y
+              + dryWeight * vec3(0.035, 0.018, -0.022) * detail.x
+              + mountainWeight * vec3(0.035, 0.026, 0.020) * detail.z
+            );
+          }
+          // The last portion of the zoom range is closer than any practical
+          // single global atlas can cover at screen resolution. Synthesize a
+          // bounded erosion/ridge octave from the same sphere-anchored field
+          // so the surface gains crisp local structure instead of exposing
+          // magnified source texels. This fades out before normal battle zoom.
+          float ultraClose = 1.0 - smoothstep(3.42, 3.76, cameraDistance);
+          float erosion = detail.x * 0.48 + detail.y * 0.34 + detail.z * 0.18;
+          float smallRidges = pow(1.0 - abs(detail.x), 3.0) - 0.36;
+          float ultraStrength = typeCode > 4.35 && typeCode < 5.55 ? 0.31 : typeCode > 5.55 ? 0.11 : 0.20;
+          color *= 1.0 + landMask * ultraClose * (erosion * ultraStrength + smallRidges * 0.13);
+          if (terrainMode < 0.5 && typeCode > 4.35 && typeCode < 5.55) {
+            color += landMask * ultraClose * smallRidges * vec3(0.035, 0.031, 0.026);
           }
           if (showOwnership > 0.5 && landMask > 0.5 && own.a > 0.92) {
             float gray = dot(color, vec3(0.299, 0.587, 0.114));
@@ -344,17 +501,6 @@ export class GlobeRenderer {
     this.globe = new THREE.Mesh(new THREE.SphereGeometry(GLOBE_RADIUS, globeWidthSegments, globeHeightSegments), material);
     this.globe.rotation.y = -Math.PI / 2;
     this.scene.add(this.globe);
-
-    const atmosphere = new THREE.Mesh(
-      new THREE.SphereGeometry(GLOBE_RADIUS * 1.025, this.performanceMode ? 48 : 64, this.performanceMode ? 24 : 32),
-      new THREE.ShaderMaterial({
-        transparent: true,
-        side: THREE.BackSide,
-        depthWrite: false,
-        vertexShader: `varying vec3 vN; varying vec3 vV; void main(){ vN=normalize(normalMatrix*normal); vec4 mv=modelViewMatrix*vec4(position,1.); vV=normalize(-mv.xyz); gl_Position=projectionMatrix*mv; }`,
-        fragmentShader: `varying vec3 vN; varying vec3 vV; void main(){ float i=pow(0.72-dot(vN,vV),2.4); gl_FragColor=vec4(0.15,0.58,1.0,i*0.55); }`,
-      }),
-    );
     this.spawnMarker = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.19, 8), new THREE.MeshBasicMaterial({ color: 0x76fff4, transparent: true, opacity: 0.9 }));
     this.missileRoutes = this.createRouteSegments(this.missileRoutePositions, 0xff8b42, 0.56);
     this.shipRoutes = this.createRouteSegments(this.shipRoutePositions, 0x7ce8eb, 0.32);
@@ -383,7 +529,7 @@ export class GlobeRenderer {
     this.buildingGroup.add(this.buildingLevelBands, this.strategicMarkers, this.strategicRanges);
     this.missileGroup.add(this.missileRoutes, ...this.missileBatches.values());
     this.shipGroup.add(this.shipRoutes, ...this.shipBatches.values());
-    this.scene.add(atmosphere, this.buildingGroup, this.missileGroup, this.shipGroup, this.spawnMarker);
+    this.scene.add(this.buildingGroup, this.missileGroup, this.shipGroup, this.spawnMarker);
     this.addStars();
 
     this.renderer.domElement.addEventListener("pointerdown", (event) => this.pointerDown.set(event.clientX, event.clientY));
@@ -1099,7 +1245,9 @@ export class GlobeRenderer {
 
   render(timeSeconds: number, summary: GameSummary): void {
     this.controls.update();
-    (this.globe.material as THREE.ShaderMaterial).uniforms.time.value = timeSeconds;
+    const globeUniforms = (this.globe.material as THREE.ShaderMaterial).uniforms;
+    globeUniforms.time.value = timeSeconds;
+    globeUniforms.cameraDistance.value = this.camera.position.length();
     this.updateSpawnMarker(summary.mode === "spawn" ? this.simulation.reservedCell : -1, timeSeconds);
     if (this.lastEntityTick !== summary.tick) {
       this.lastEntityTick = summary.tick;
@@ -1115,13 +1263,14 @@ export class GlobeRenderer {
     this.renderer.render(this.scene, this.camera);
   }
 
-  performanceProfile(): { pixelRatio: number; ownershipTextureUploads: number; ownershipTexture: string; terrainModeTexture: string; satelliteTexture: string; globeSegments: string; earthTexture: string; packedElevation: boolean; performanceMode: boolean; targetFps: number; drawCalls: number; geometries: number } {
+  performanceProfile(): { pixelRatio: number; ownershipTextureUploads: number; ownershipTexture: string; terrainModeTexture: string; satelliteTexture: string; highDetailTexture: string; globeSegments: string; earthTexture: string; packedElevation: boolean; performanceMode: boolean; targetFps: number; drawCalls: number; geometries: number; shadowMapsEnabled: boolean; viewDependentSurfaceLighting: boolean; atmosphereShell: boolean } {
     return {
       pixelRatio: this.renderer.getPixelRatio(),
       ownershipTextureUploads: this.ownershipTextureUploads,
       ownershipTexture: `${this.ownerTextureWidth}x${this.ownerTextureHeight}`,
       terrainModeTexture: `${Math.min(2048, this.world.visualWidth ?? this.world.width)}x${Math.min(1024, this.world.visualHeight ?? this.world.height)}`,
-      satelliteTexture: "4096x2048",
+      satelliteTexture: "8192x4096 RGBA unified satellite and strategic atlas",
+      highDetailTexture: this.highDetailTextureLoaded ? "16384x8192 GPU-compressed KTX2" : "8192x4096 fallback",
       globeSegments: this.globeSegments,
       earthTexture: `${this.world.visualWidth ?? this.world.width}x${this.world.visualHeight ?? this.world.height}`,
       packedElevation: true,
@@ -1129,6 +1278,9 @@ export class GlobeRenderer {
       targetFps: this.targetFps,
       drawCalls: this.renderer.info.render.calls,
       geometries: this.renderer.info.memory.geometries,
+      shadowMapsEnabled: this.renderer.shadowMap.enabled,
+      viewDependentSurfaceLighting: false,
+      atmosphereShell: false,
     };
   }
 
