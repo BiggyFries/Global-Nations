@@ -381,6 +381,7 @@ const fleetTarget = await page.evaluate(() => {
   simulation.owner[selected.source] = 1;
   simulation.owner[selected.target] = 0;
   simulation.command({ type: "dev_resources" });
+  simulation.nations[0].era = "Space";
   simulation.setSelectedCell(selected.source);
   globe.focusCell(selected.target);
   selected.point = globe.screenPositionForCell(selected.target);

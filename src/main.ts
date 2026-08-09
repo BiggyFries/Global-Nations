@@ -72,6 +72,7 @@ function startGame(config?: Partial<GameConfig>): void {
     tutorial: config?.tutorial ?? true,
     playerName: config?.playerName ?? "Aurora Republic",
     playerColor: config?.playerColor ?? "#48a8ff",
+    playerFlag: config?.playerFlag ?? "🇺🇸",
     devMode: config?.devMode ?? false,
   };
   simulation.start(complete);
@@ -93,8 +94,8 @@ ui.onFocus((cell) => {
   refresh(true);
 });
 ui.onToggleOwnership(() => globe.toggleOwnership());
-ui.onHostFriends((name, color) => friends.hostRoom(name, color));
-ui.onJoinFriends((code, name, color) => friends.joinRoom(code, name, color));
+ui.onHostFriends((name, color, flag) => friends.hostRoom(name, color, flag));
+ui.onJoinFriends((code, name, color, flag) => friends.joinRoom(code, name, color, flag));
 ui.onStartFriends((config) => friends.startMatch(config));
 friends.onState((state) => ui.updateFriendLobby(state));
 friends.onStart((config, players, localPlayerId) => {
@@ -182,7 +183,8 @@ window.render_game_to_text = (): string => {
     },
     combatRules: {
       conventionalDefenderPopulationLoss: false,
-      territoryCaptureResolutionsPerSecond: 2,
+      neutralCaptureIntervalTicks: 7,
+      populationScaledCapturePace: "3-16 ticks per capture resolution based on attacker-to-defender total population; evenly matched nations use the neutral pace",
       desertAttackerLoss: "1.5x",
       mountainAttackerLoss: "2.5x",
       alliedTargetsRequireAllianceBreak: true,
@@ -200,7 +202,9 @@ window.render_game_to_text = (): string => {
     selected,
     player: summary.player ? {
       id: summary.player.id, name: summary.player.name, era: summary.player.era,
+      flag: summary.player.emblem,
       population: Math.round(summary.player.population), maxPopulation: Math.round(summary.player.maxPopulation),
+      populationGrowthPerSecond: simulation.populationGrowthPerSecond(summary.player.id),
       money: Math.round(summary.player.money), research: Math.round(summary.player.research),
       totalResearch: Math.round(summary.player.totalResearch), landCells: summary.player.land,
       activeFronts: summary.attacks.filter((attack) => attack.attacker === summary.playerId).length,
@@ -217,7 +221,8 @@ window.render_game_to_text = (): string => {
     visibleNations: summary.nations.filter((nation) => nation.alive && nation.kind !== "tribe").slice(0, 20).map((nation) => ({
       id: nation.id, name: nation.name, kind: nation.kind, era: nation.era, land: nation.land,
       population: Math.round(nation.population), treasury: Math.round(nation.money),
-      alliedWithPlayer: nation.allies.includes(summary.playerId),
+      flag: nation.emblem, alliedWithPlayer: nation.allies.includes(summary.playerId),
+      tradingWithPlayer: nation.tradePartners.includes(summary.playerId),
     })),
     leaderboard: {
       ...ui.leaderboardState(),
@@ -234,12 +239,18 @@ window.render_game_to_text = (): string => {
     activeShortcut: ui.activeShortcut(),
     selectedNation: summary.nations.find((nation) => nation.id === summary.selectedNation)?.name ?? null,
     buildings: summary.buildings.filter((building) => building.owner === summary.playerId || building.cell === summary.selectedCell).map((building) => ({ id: building.id, type: building.type, state: building.state, level: building.level, queuedUpgrades: building.queuedUpgrades ?? 0, cell: building.cell, progress: Math.round((building.progress / Math.max(1, building.buildTicks)) * 100) })),
-    attackFronts: summary.attacks.map((attack) => ({ id: attack.id, attacker: attack.attacker, defender: attack.defender, targetCell: attack.targetCell, frontCell: attack.frontCell, commitment: attack.commitment, initialPopulation: attack.initialTroops, committedPopulation: Math.round(attack.troops), defendingPopulation: Math.round(attack.defendingTroops ?? 0), terrainDefenseNeutralized: Boolean(attack.countered), capturedCells: attack.capturedCells, retreating: attack.retreating, continuousCampaign: Boolean(attack.sweep) })),
+    attackFronts: summary.attacks.map((attack) => ({ id: attack.id, attacker: attack.attacker, defender: attack.defender, targetCell: attack.targetCell, frontCell: attack.frontCell, commitment: attack.commitment, initialPopulation: attack.initialTroops, committedPopulation: Math.round(attack.troops), defendingPopulation: Math.round(attack.defendingTroops ?? 0), captureIntervalTicks: simulation.attackCaptureIntervalTicks(attack.attacker, attack.defender), terrainDefenseNeutralized: Boolean(attack.countered), capturedCells: attack.capturedCells, retreating: attack.retreating, continuousCampaign: Boolean(attack.sweep) })),
     encirclements: summary.encirclements.map((status) => ({ owner: status.owner, surrounder: status.surrounder, state: status.state, secondsToActive: Math.max(0, (status.activationTick - summary.tick) / TICKS_PER_SECOND), defenseMultiplier: status.defenseMultiplier, suppliedByPort: status.suppliedByPort })),
-    projectiles: summary.missiles.map((missile) => ({ id: missile.id, kind: missile.kind, owner: missile.owner, targetCell: missile.targetCell, secondsToImpact: Math.max(0, (missile.impactTick - summary.tick) / TICKS_PER_SECOND) })),
+    projectiles: summary.missiles.map((missile) => ({ id: missile.id, kind: missile.kind, owner: missile.owner, targetCell: missile.targetCell, trajectoryCell: simulation.missileTrajectoryCell(missile, Math.min(summary.tick, missile.impactTick)), secondsToImpact: Math.max(0, (missile.impactTick - summary.tick) / TICKS_PER_SECOND) })),
     navalExpeditions: summary.navalExpeditions.map((expedition) => ({ id: expedition.id, owner: expedition.owner, sourceCell: expedition.sourceCell, targetCell: expedition.targetCell, committedPopulation: expedition.committedPopulation, routeKind: expedition.routeKind ?? "ocean", riverName: expedition.riverName ?? null, routeCellCount: expedition.routeCells?.length ?? 0, retreating: expedition.retreating, secondsToContact: Math.max(0, ((expedition.retreating ? expedition.retreatArrivalTick : expedition.arrivalTick) - summary.tick) / TICKS_PER_SECOND) })),
-    tradeShips: summary.tradeShips.map((ship) => ({ id: ship.id, owner: ship.owner, partner: ship.partner, cargo: ship.cargo, secondsToPort: Math.max(0, (ship.arrivalTick - summary.tick) / TICKS_PER_SECOND) })),
-    warships: summary.warships.map((ship) => ({ id: ship.id, owner: ship.owner, health: Math.round(ship.health), state: ship.state, targetType: ship.targetType, targetId: ship.targetId, sourceCell: ship.sourceCell ?? ship.cell, destinationCell: ship.targetCell ?? null, secondsToDestination: ship.moveArrivalTick ? Math.max(0, (ship.moveArrivalTick - summary.tick) / TICKS_PER_SECOND) : 0 })),
+    tradeShips: summary.tradeShips.map((ship) => ({ id: ship.id, owner: ship.owner, partner: ship.partner, cargo: ship.cargo, waterRouteCellCount: ship.routeCells?.length ?? 0, secondsToPort: Math.max(0, (ship.arrivalTick - summary.tick) / TICKS_PER_SECOND) })),
+    warships: summary.warships.map((ship) => ({ id: ship.id, owner: ship.owner, health: Math.round(ship.health), state: ship.state, waterCell: ship.cell, onNavigableWater: world.terrain[ship.cell] === TerrainKind.Ocean || (world.riverMask?.[ship.cell] ?? 0) > 0, targetType: ship.targetType, targetId: ship.targetId, sourceCell: ship.sourceCell ?? ship.cell, destinationCell: ship.targetCell ?? null, waterRouteCellCount: ship.routeCells?.length ?? 0, secondsToDestination: ship.moveArrivalTick ? Math.max(0, (ship.moveArrivalTick - summary.tick) / TICKS_PER_SECOND) : 0 })),
+    diplomacy: summary.player ? {
+      allies: summary.player.allies,
+      touchingNations: simulation.touchingNations(summary.player.id),
+      tradingWith: summary.player.tradePartners,
+      notTradingWith: summary.nations.filter((nation) => nation.alive && nation.kind !== "tribe" && nation.id !== summary.playerId && !summary.player!.tradePartners.includes(nation.id)).map((nation) => nation.id),
+    } : null,
     ownershipShadersVisible: globe.isOwnershipVisible(),
     viewMode: globe.isOwnershipVisible() ? "satellite-with-transparent-ownership" : "strategic-review",
     graphics: {
@@ -252,7 +263,7 @@ window.render_game_to_text = (): string => {
       nationOverlay: "color-and-unique-pattern",
       distinctThreeJsModels: ["all buildings", "atomic missile", "hydrogen missile", "MIRV", "warhead", "SAM interceptor", "transport vessel", "trade vessel", "warship"],
       buildingUpgradeScale: "subtle, capped at 1.65x",
-      strategicReview: "terrain types, SAM and Missile Silo highlights, geodesic SAM coverage rings",
+      strategicReview: "terrain types, SAM and Missile Silo highlights, geodesic SAM interception rings, and amber Fortress loss zones",
     },
     falloutCellCount: summary.falloutCells.length,
     performance: {

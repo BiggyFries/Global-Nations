@@ -58,6 +58,32 @@ export const MAJOR_RIVERS: RiverDefinition[] = [
   { name: "Saint Lawrence", rank: 2, points: [[-84, 46], [-78, 44], [-73, 46], [-66, 49], [-61, 49]] },
   { name: "Murray–Darling", rank: 2, points: [[149, -33], [146, -35], [142, -35], [138, -35], [135, -34.5]] },
   { name: "Tigris–Euphrates", rank: 3, points: [[39, 38], [42, 35], [44, 32], [47.5, 30]] },
+  // North America
+  { name: "Colorado", rank: 2, points: [[-105.8, 40.5], [-109, 37], [-112, 35.5], [-114, 32], [-114.7, 31.8]] },
+  { name: "Columbia", rank: 2, points: [[-116.5, 51.2], [-118, 48.5], [-121, 46.2], [-124.1, 46.2]] },
+  { name: "Rio Grande", rank: 2, points: [[-106, 37], [-106.5, 32], [-104, 29.5], [-99, 26], [-97.2, 25.9]] },
+  // South America
+  { name: "São Francisco", rank: 2, points: [[-46.5, -20.2], [-44.5, -16], [-42.5, -11], [-39.2, -10.5], [-36.4, -10.5]] },
+  { name: "Tocantins–Araguaia", rank: 2, points: [[-49.5, -17.5], [-50, -12], [-48.5, -7], [-49, -3.5], [-48.3, -1.7]] },
+  { name: "Magdalena", rank: 3, points: [[-76, 1.8], [-75.3, 5], [-74.8, 8], [-74.9, 10.8]] },
+  // Europe
+  { name: "Dnieper", rank: 2, points: [[33, 55], [31, 52], [30.5, 49], [33, 46.5]] },
+  { name: "Don", rank: 3, points: [[38, 54], [40, 51], [41, 48], [39.5, 47]] },
+  { name: "Elbe", rank: 3, points: [[15.5, 50.7], [13.5, 52], [11.5, 53], [8.7, 53.8]] },
+  // Africa
+  { name: "Orange", rank: 2, points: [[28.5, -29], [24, -29], [19, -28.5], [16.5, -28.6]] },
+  { name: "Limpopo", rank: 3, points: [[28, -25], [31, -23], [33, -24], [35, -25.2]] },
+  { name: "Senegal", rank: 3, points: [[-11, 11.5], [-12.5, 14], [-15, 16], [-16.5, 16]] },
+  // Asia
+  { name: "Amur", rank: 1, points: [[109, 49], [119, 50], [128, 48], [136, 50], [140.5, 53]] },
+  { name: "Pearl", rank: 3, points: [[103, 25], [108, 23.5], [112, 23], [113.8, 22.5]] },
+  { name: "Irrawaddy", rank: 2, points: [[97, 28], [96, 23], [96, 19], [95.5, 17], [95, 15.8]] },
+  { name: "Salween", rank: 3, points: [[92, 32], [97, 27], [98, 21], [98, 16], [97.5, 13.5]] },
+  // Australia and Oceania. Antarctica has no permanent continent-scale river
+  // system, so none is invented there.
+  { name: "Fitzroy (Queensland)", rank: 3, points: [[147, -23], [149, -23.5], [150.8, -23.3]] },
+  { name: "Burdekin", rank: 3, points: [[145, -18], [146, -20], [147.5, -21]] },
+  { name: "Waikato", rank: 3, points: [[175.8, -38.8], [175.4, -37.8], [174.8, -37.3]] },
 ];
 
 function hash2(x: number, y: number, seed: number): number {

@@ -4,6 +4,7 @@ export interface FriendPlayer {
   clientId: string;
   name: string;
   color: string;
+  flag: string;
   host: boolean;
   joinedAt: number;
 }
@@ -42,16 +43,16 @@ export class FriendRoomClient {
   onStart(handler: typeof this.startHandler): void { this.startHandler = handler; }
   onCommand(handler: typeof this.commandHandler): void { this.commandHandler = handler; }
 
-  hostRoom(name: string, color: string): void {
+  hostRoom(name: string, color: string, flag: string): void {
     const code = Array.from({ length: 5 }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 32)]).join("");
-    this.connect(code, name, color, true);
+    this.connect(code, name, color, flag, true);
   }
 
-  joinRoom(code: string, name: string, color: string): void {
-    this.connect(code.toUpperCase().replace(/[^A-Z2-9]/g, "").slice(0, 8), name, color, false);
+  joinRoom(code: string, name: string, color: string, flag: string): void {
+    this.connect(code.toUpperCase().replace(/[^A-Z2-9]/g, "").slice(0, 8), name, color, flag, false);
   }
 
-  private connect(code: string, name: string, color: string, host: boolean): void {
+  private connect(code: string, name: string, color: string, flag: string, host: boolean): void {
     this.pollGeneration += 1;
     this.players.clear();
     this.roomCode = code;
@@ -60,7 +61,7 @@ export class FriendRoomClient {
     this.connected = false;
     this.lastMessageId = 0;
     this.clientId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
-    const player: FriendPlayer = { clientId: this.clientId, name: name.slice(0, 24) || "New Nation", color, host, joinedAt: Date.now() };
+    const player: FriendPlayer = { clientId: this.clientId, name: name.slice(0, 24) || "New Nation", color, flag, host, joinedAt: Date.now() };
     this.players.set(player.clientId, player);
     const generation = this.pollGeneration;
     this.emitState(false, "Connecting to the friend room…");

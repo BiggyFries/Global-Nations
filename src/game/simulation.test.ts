@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { BUILDINGS, ERA_ORDER, MAX_BUILDING_LEVEL, TECHS, TERRAIN_INFO, buildingUpgradeCost } from "./data";
 import { RoomSimulation } from "./simulation";
 import { TICKS_PER_SECOND, TerrainKind, type Nation, type WorldData } from "./types";
+import { haversineKm } from "./world";
 
 function nation(id: number, kind: Nation["kind"], name: string): Nation {
   return {
@@ -229,7 +230,7 @@ describe("land and naval expansion", () => {
     expect(simulation.command({ type: "attack", cell: deepTarget, commitment: 0.2 })).toBe(true);
     expect(simulation.attacks[0].targetCell).toBe(deepTarget);
     expect(simulation.attacks[0].frontCell).toBe(row + 3);
-    simulation.step(5);
+    simulation.step(7);
     expect(simulation.owner[row + 3]).toBe(player.id);
   });
 
@@ -299,7 +300,7 @@ describe("land and naval expansion", () => {
     expect(simulation.command({ type: "attack", cell: 15, commitment: 0.5 })).toBe(true);
     const initialTroops = simulation.attacks[0].troops;
     simulation.step(40);
-    expect(simulation.attacks[0].capturedCells).toBeGreaterThanOrEqual(8);
+    expect(simulation.attacks[0].capturedCells).toBeGreaterThanOrEqual(5);
     expect(simulation.attacks[0].troops).toBeLessThan(initialTroops * 0.97);
   });
 
@@ -327,7 +328,7 @@ describe("land and naval expansion", () => {
     expect(defender.population).toBe(10000);
     expect(simulation.attacks[0].defendingTroops).toBe(2500);
     expect(simulation.attacks[0].countered).toBe(true);
-    simulation.step(5);
+    simulation.step(7);
     expect(simulation.attacks[0].active).toBe(false);
     expect(simulation.attacks[0].troops).toBe(0);
     expect(simulation.attacks[0].defendingTroops).toBe(0);
@@ -697,7 +698,7 @@ describe("fallout and Port fleets", () => {
       if (fallout) simulation.falloutUntil[8] = 900;
       simulation.mode = "playing";
       expect(simulation.command({ type: "attack", cell: 8, commitment: 0.5 })).toBe(true);
-      simulation.step(5);
+      simulation.step(7);
       return simulation.attacks[0].troops;
     };
     const normalSurvivors = make(false);
@@ -744,9 +745,9 @@ describe("fallout and Port fleets", () => {
     simulation.mode = "playing";
     const moneyBefore = a.money;
     expect(simulation.command({ type: "build_warship", portId: 1 })).toBe(true);
-    simulation.step(10);
-    expect(simulation.warships).toHaveLength(1);
-    expect(simulation.tradeShips.some((ship) => ship.piratedBy === 1)).toBe(true);
+    simulation.step(2000);
+    expect(simulation.warships.some((ship) => ship.owner === a.id)).toBe(true);
+    expect(a.stats.piracyStolen).toBeGreaterThan(0);
     expect(a.money).toBeGreaterThan(moneyBefore - 1200);
   });
 
@@ -772,7 +773,7 @@ describe("fallout and Port fleets", () => {
     expect(simulation.command({ type: "build_warship", portId: port.id })).toBe(true);
     simulation.step(20);
     expect(simulation.warships[0].active).toBe(true);
-    expect(simulation.warships[0].cell).toBe(portCell);
+    expect(simulation.warships[0].cell).toBe(channel);
   });
 
   it("uses a defending Warship to destroy a transport before landing", () => {
@@ -806,14 +807,16 @@ describe("fallout and Port fleets", () => {
     });
 
     expect(simulation.command({ type: "naval_attack", cell: target, commitment: 0.4 })).toBe(true);
-    simulation.step(5);
-    expect(simulation.navalExpeditions[0].resolved).toBe(true);
+    simulation.step(500);
+    expect(simulation.summary().navalExpeditions).toHaveLength(0);
     expect(simulation.owner[target]).toBe(defender.id);
-    expect(simulation.events.at(-1)?.message).toContain("before it reached land");
+    expect(simulation.events.some((event) => event.message.includes("transport fleet at sea"))).toBe(true);
   });
 
   it("upgrades a selected Port and improves ships commissioned from it", () => {
     const world = landWorld(8, 4);
+    world.terrain[11] = TerrainKind.Ocean;
+    world.landCells = world.landCells.filter((cell) => cell !== 11);
     const simulation = new RoomSimulation(world);
     const player = nation(1, "human", "Harbor Works");
     player.era = "Medieval";
@@ -902,17 +905,18 @@ describe("terrain, economy, and construction rules", () => {
   });
 
   it("rejects a sixth ordinary building of the same type", () => {
-    const world = landWorld(10, 3);
+    const world = landWorld(20, 3);
     const simulation = new RoomSimulation(world);
     const player = nation(1, "human", "Five City Nation");
     player.money = 100_000;
     simulation.nations.push(player);
     simulation.mode = "playing";
-    for (let cell = 0; cell < 6; cell += 1) simulation.owner[cell] = player.id;
-    for (let cell = 0; cell < 5; cell += 1) {
+    const cells = [0, 3, 6, 9, 12, 15];
+    for (const cell of cells) simulation.owner[cell] = player.id;
+    for (const cell of cells.slice(0, 5)) {
       expect(simulation.command({ type: "build", cell, building: "city" })).toBe(true);
     }
-    expect(simulation.command({ type: "build", cell: 5, building: "city" })).toBe(false);
+    expect(simulation.command({ type: "build", cell: cells[5], building: "city" })).toBe(false);
     expect(simulation.commandFailure()).toContain("limit reached (5)");
   });
 
@@ -992,8 +996,7 @@ describe("persistent ships, Capitals, strategic defense, and queued construction
 
   it("moves selected Warships to persistent patrol positions", () => {
     const world = landWorld(10, 4);
-    world.terrain[2] = TerrainKind.Ocean;
-    world.terrain[7] = TerrainKind.Ocean;
+    for (let cell = 2; cell <= 7; cell += 1) world.terrain[cell] = TerrainKind.Ocean;
     world.landCells = world.landCells.filter((cell) => world.terrain[cell] !== TerrainKind.Ocean);
     const simulation = new RoomSimulation(world);
     const player = nation(1, "human", "Admiralty");
@@ -1037,6 +1040,9 @@ describe("persistent ships, Capitals, strategic defense, and queued construction
     simulation.step(1);
     const interceptor = simulation.missiles.find((missile) => missile.kind === "interceptor")!;
     expect(interceptor).toBeTruthy();
+    const contactCell = simulation.missileTrajectoryCell(simulation.missiles[0], interceptor.impactTick);
+    expect(interceptor.targetCell).toBe(contactCell);
+    expect(haversineKm(simulation.buildings[0].cell, contactCell, simulation.world)).toBeLessThanOrEqual(900);
     simulation.step(interceptor.impactTick - simulation.tick - 1);
     expect(simulation.missiles[0].resolved).toBe(false);
     expect(simulation.missiles[0].intercepted).toBe(false);
@@ -1046,6 +1052,38 @@ describe("persistent ships, Capitals, strategic defense, and queued construction
     simulation.step(TICKS_PER_SECOND);
     expect(simulation.missiles[0].resolved).toBe(true);
     expect(defender.stats.missilesIntercepted).toBe(1);
+  });
+
+  it("uses population superiority to speed or slow capture cadence around the neutral pace", () => {
+    const simulation = new RoomSimulation(landWorld(12, 5));
+    const attacker = nation(1, "human", "Large Nation");
+    const defender = nation(2, "ai", "Small Nation");
+    attacker.population = 40_000;
+    defender.population = 10_000;
+    simulation.nations.push(attacker, defender);
+    expect(simulation.attackCaptureIntervalTicks(1, 0)).toBe(7);
+    expect(simulation.attackCaptureIntervalTicks(1, 2)).toBeLessThan(7);
+    attacker.population = 4_000;
+    defender.population = 40_000;
+    expect(simulation.attackCaptureIntervalTicks(1, 2)).toBeGreaterThan(7);
+  });
+
+  it("keeps allied trade locked until betrayal, then allows trade to stop", () => {
+    const simulation = new RoomSimulation(landWorld(8, 4));
+    const player = nation(1, "human", "Diplomat");
+    const ally = nation(2, "ai", "Neighbor");
+    player.allies = [2];
+    ally.allies = [1];
+    player.tradePartners = [2];
+    ally.tradePartners = [1];
+    simulation.nations.push(player, ally);
+    simulation.mode = "playing";
+    expect(simulation.command({ type: "diplomacy", nationId: 2, action: "stop_trade" })).toBe(false);
+    expect(simulation.commandFailure()).toContain("betray");
+    expect(simulation.command({ type: "diplomacy", nationId: 2, action: "betray" })).toBe(true);
+    expect(player.tradePartners).toContain(2);
+    expect(simulation.command({ type: "diplomacy", nationId: 2, action: "stop_trade" })).toBe(true);
+    expect(player.tradePartners).not.toContain(2);
   });
 
   it("starts friend matches with multiple human nations and applies remote commands as their owner", () => {

@@ -174,9 +174,20 @@ await page.evaluate(() => {
   simulation.command({ type: "research", techId: "modern-0" });
   simulation.command({ type: "research", techId: "modern-1" });
   const player = simulation.nations[0];
-  const owned = simulation.world.landCells.filter((cell) => simulation.owner[cell] === player.id && !simulation.buildings.some((building) => building.cell === cell));
-  simulation.command({ type: "build", cell: owned[0], building: "silo" });
-  simulation.command({ type: "build", cell: owned[1], building: "sam" });
+  const gridDistance = (a, b) => {
+    const ax = a % simulation.world.width;
+    const ay = Math.floor(a / simulation.world.width);
+    const bx = b % simulation.world.width;
+    const by = Math.floor(b / simulation.world.width);
+    return Math.hypot(Math.min(Math.abs(ax - bx), simulation.world.width - Math.abs(ax - bx)), ay - by);
+  };
+  const owned = simulation.world.landCells.filter((cell) => simulation.owner[cell] === player.id
+    && simulation.buildings.every((building) => building.integrity <= 0 || gridDistance(cell, building.cell) >= 2));
+  const siloCell = owned[0];
+  const samCell = owned.find((cell) => gridDistance(cell, siloCell) >= 2);
+  if (siloCell === undefined || samCell === undefined) throw new Error("No separated strategic building sites");
+  if (!simulation.command({ type: "build", cell: siloCell, building: "silo" })) throw new Error(simulation.commandFailure());
+  if (!simulation.command({ type: "build", cell: samCell, building: "sam" })) throw new Error(simulation.commandFailure());
   window.advanceTime(123000);
 });
 const strategicBuildings = await page.evaluate(() => JSON.parse(window.render_game_to_text()));

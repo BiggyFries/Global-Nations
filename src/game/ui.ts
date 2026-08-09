@@ -4,6 +4,7 @@ import {
   ERA_UPGRADE_COST,
   ERA_UPGRADE_SECONDS,
   MAX_BUILDING_LEVEL,
+  NATION_FLAGS,
   TECHS,
   TERRAIN_INFO,
   buildingUpgradeCost,
@@ -59,8 +60,8 @@ export class GameUI {
   private selectedAttackId = -1;
   private selectedWarshipId = -1;
   private uiPointerDown = { x: 0, y: 0 };
-  private hostFriendsHandler: (name: string, color: string) => void = () => undefined;
-  private joinFriendsHandler: (code: string, name: string, color: string) => void = () => undefined;
+  private hostFriendsHandler: (name: string, color: string, flag: string) => void = () => undefined;
+  private joinFriendsHandler: (code: string, name: string, color: string, flag: string) => void = () => undefined;
   private startFriendsHandler: (config: GameConfig) => boolean = () => false;
 
   constructor(private readonly root: HTMLElement, private readonly simulation: RoomSimulation, private readonly world: WorldData) {
@@ -88,9 +89,10 @@ export class GameUI {
               <label>Tribes <input id="tribe-count" type="range" min="0" max="250" value="80"><output id="tribe-output">80</output></label>
               <label>Difficulty <select id="difficulty"><option>beginner</option><option selected>standard</option><option>hard</option><option>expert</option></select></label>
             </div>
-            <div class="section-heading identity-heading"><span>02</span><div><p>Found your nation</p><small>Names and emblems identify territory across the globe.</small></div></div>
+            <div class="section-heading identity-heading"><span>02</span><div><p>Found your nation</p><small>Names, flags, colors, and patterns identify territory across the globe.</small></div></div>
             <div class="identity-row">
               <label class="name-field"><small>Nation name</small><input id="nation-name" maxlength="24" value="Aurora Republic" autocomplete="off"></label>
+              <label class="flag-field"><small>National flag</small><select id="nation-flag" aria-label="National flag">${NATION_FLAGS.map((flag, index) => `<option value="${flag}" ${index === 0 ? "selected" : ""}>${flag}</option>`).join("")}</select></label>
               <div class="color-field"><small>National color</small><div class="swatches">
                 <button data-color="#48a8ff" class="color-swatch active" style="--swatch:#48a8ff"></button>
                 <button data-color="#ff596d" class="color-swatch" style="--swatch:#ff596d"></button>
@@ -120,7 +122,7 @@ export class GameUI {
         <header class="topbar glass-panel">
           <div class="mini-brand">GN</div>
           <button class="nation-chip" data-action="focus-self" title="Focus your Capital"><span id="hud-emblem">✦</span><div><strong id="hud-name">Nation</strong><small id="hud-era">Ancient Era</small></div></button>
-          <div class="resource" id="hud-population-resource" tabindex="0"><small>Population</small><strong id="hud-pop">0</strong><span id="hud-cap">/ 0</span><div class="resource-tooltip" id="population-tooltip"></div></div>
+          <div class="resource" id="hud-population-resource" tabindex="0"><small>Population</small><strong id="hud-pop">0</strong><span id="hud-cap">/ 0</span><em id="hud-pop-rate" class="population-rate">+0/s</em><div class="resource-tooltip" id="population-tooltip"></div></div>
           <div class="resource" id="hud-treasury-resource" tabindex="0"><small>Treasury</small><strong id="hud-money">0</strong><span>¤</span><div class="resource-tooltip" id="treasury-tooltip"></div></div>
           <div class="resource" id="hud-research-resource" tabindex="0"><small>Research</small><strong id="hud-research">0</strong><span>RP</span><div class="resource-tooltip" id="research-tooltip"></div></div>
           <div class="resource"><small>Land</small><strong id="hud-land">0%</strong><span>of Earth</span></div>
@@ -170,16 +172,16 @@ export class GameUI {
   onResume(handler: () => void): void { this.resumeHandler = handler; }
   onFocus(handler: (cell: number) => void): void { this.focusHandler = handler; }
   onToggleOwnership(handler: () => boolean): void { this.overlayHandler = handler; }
-  onHostFriends(handler: (name: string, color: string) => void): void { this.hostFriendsHandler = handler; }
-  onJoinFriends(handler: (code: string, name: string, color: string) => void): void { this.joinFriendsHandler = handler; }
+  onHostFriends(handler: (name: string, color: string, flag: string) => void): void { this.hostFriendsHandler = handler; }
+  onJoinFriends(handler: (code: string, name: string, color: string, flag: string) => void): void { this.joinFriendsHandler = handler; }
   onStartFriends(handler: (config: GameConfig) => boolean): void { this.startFriendsHandler = handler; }
 
-  updateFriendLobby(state: { connected: boolean; roomCode: string; host: boolean; players: Array<{ name: string; color: string }>; message: string }): void {
+  updateFriendLobby(state: { connected: boolean; roomCode: string; host: boolean; players: Array<{ name: string; color: string; flag?: string }>; message: string }): void {
     this.root.querySelector("#friend-lobby")?.classList.remove("hidden");
     const status = this.root.querySelector<HTMLElement>("#friend-status");
     if (status) status.innerHTML = `<strong>${state.connected ? `Room ${escapeHtml(state.roomCode)}` : "Not connected"}</strong><span>${escapeHtml(state.message)}</span>`;
     const players = this.root.querySelector<HTMLElement>("#friend-players");
-    if (players) players.innerHTML = state.players.map((player, index) => `<span><i style="--friend-color:${player.color}"></i>${index + 1}. ${escapeHtml(player.name)}</span>`).join("");
+    if (players) players.innerHTML = state.players.map((player, index) => `<span><i style="--friend-color:${player.color}"></i>${escapeHtml(player.flag ?? "")}&nbsp; ${index + 1}. ${escapeHtml(player.name)}</span>`).join("");
     this.root.querySelector("#start-friends")?.classList.toggle("hidden", !state.connected || !state.host);
   }
 
@@ -275,7 +277,9 @@ export class GameUI {
       }
       if (target.dataset.diplomacy) {
         const nationId = Number(target.dataset.nation);
-        this.simulation.command({ type: "diplomacy", nationId, action: target.dataset.diplomacy as "alliance" | "trade" | "break" });
+        const action = target.dataset.diplomacy as "alliance" | "trade" | "betray" | "stop_trade" | "break";
+        const success = this.simulation.command({ type: "diplomacy", nationId, action });
+        if (!success) this.showToast(this.simulation.commandFailure() || "That diplomatic action is unavailable.", true);
         this.renderPanel();
         return;
       }
@@ -366,13 +370,13 @@ export class GameUI {
       else if (action === "close-friends") this.root.querySelector("#friend-lobby")?.classList.add("hidden");
       else if (action === "host-friends") {
         const identity = this.setupIdentity();
-        this.hostFriendsHandler(identity.name, identity.color);
+        this.hostFriendsHandler(identity.name, identity.color, identity.flag);
       }
       else if (action === "join-friends") {
         const identity = this.setupIdentity();
         const code = this.root.querySelector<HTMLInputElement>("#friend-code")?.value ?? "";
         if (code.trim().length < 4) this.showToast("Enter the host's room code.", true);
-        else this.joinFriendsHandler(code, identity.name, identity.color);
+        else this.joinFriendsHandler(code, identity.name, identity.color, identity.flag);
       }
       else if (action === "start-friends") {
         if (!this.startFriendsHandler(this.setupConfig())) this.showToast("The room is not ready to start.", true);
@@ -404,16 +408,17 @@ export class GameUI {
     this.showGame();
   }
 
-  private setupIdentity(): { name: string; color: string } {
+  private setupIdentity(): { name: string; color: string; flag: string } {
     const color = this.root.querySelector<HTMLElement>("[data-color].active")?.dataset.color ?? "#48a8ff";
     const name = this.root.querySelector<HTMLInputElement>("#nation-name")!.value.trim().slice(0, 24) || "New Nation";
-    return { name, color };
+    const flag = this.root.querySelector<HTMLSelectElement>("#nation-flag")?.value || NATION_FLAGS[0];
+    return { name, color, flag };
   }
 
   private setupConfig(): GameConfig {
     const base = PRESETS[this.selectedPreset];
     const custom = this.selectedPreset === "custom";
-    const { color, name } = this.setupIdentity();
+    const { color, name, flag } = this.setupIdentity();
     return {
       seed: 42,
       aiCount: custom ? Number(this.root.querySelector<HTMLInputElement>("#ai-count")!.value) : base.aiCount,
@@ -422,6 +427,7 @@ export class GameUI {
       tutorial: this.root.querySelector<HTMLInputElement>("#guided-tutorial")!.checked,
       playerName: name,
       playerColor: color,
+      playerFlag: flag,
       devMode: this.root.querySelector<HTMLInputElement>("#dev-mode")!.checked,
     };
   }
@@ -599,8 +605,10 @@ export class GameUI {
         if (coastal || riverbank) buttons.push(`<button data-radial-action="fleet" data-cell="${cell}" data-nation="${ownerId}"><b>≋</b><span>${riverbank ? "River fleet" : "Fleet"}</span></button>`);
       }
       if (owner && owner.kind !== "tribe") {
+        const trading = Boolean(player?.tradePartners.includes(owner.id));
         buttons.push(`<button data-radial-action="${allied ? "betray" : "ally"}" data-cell="${cell}" data-nation="${owner.id}"><b>${allied ? "⚡" : "◇"}</b><span>${allied ? "Betray" : "Ally"}</span></button>`);
-        buttons.push(`<button data-radial-action="trade" data-cell="${cell}" data-nation="${owner.id}"><b>¤</b><span>Trade</span></button>`);
+        if (trading && allied) buttons.push(`<button data-reason="Allied nations must betray before trade can stop."><b>¤</b><span>Trade locked</span></button>`);
+        else buttons.push(`<button data-radial-action="${trading ? "stop-trade" : "trade"}" data-cell="${cell}" data-nation="${owner.id}"><b>¤</b><span>${trading ? "Stop trade" : "Start trade"}</span></button>`);
       }
       if (!allied && this.pending?.type === "missile") buttons.push(`<button class="danger" data-radial-action="missile" data-cell="${cell}" data-nation="${ownerId}"><b>△</b><span>${this.pending.missile.toUpperCase()}</span></button>`);
     } else {
@@ -636,9 +644,10 @@ export class GameUI {
     } else if (action === "fleet") {
       success = this.simulation.command({ type: "naval_attack", cell, commitment: this.attackCommitment });
       successText = `Ocean or river fleet launched with ${Math.round(this.attackCommitment * 100)}% of available population.`;
-    } else if (action === "ally" || action === "betray" || action === "trade") {
-      success = this.simulation.command({ type: "diplomacy", nationId, action: action === "ally" ? "alliance" : action === "trade" ? "trade" : "break" });
-      successText = action === "ally" ? "Alliance formed." : action === "trade" ? "Trade agreement opened." : "Agreements broken.";
+    } else if (action === "ally" || action === "betray" || action === "trade" || action === "stop-trade") {
+      const diplomacyAction = action === "ally" ? "alliance" : action === "stop-trade" ? "stop_trade" : action;
+      success = this.simulation.command({ type: "diplomacy", nationId, action: diplomacyAction });
+      successText = action === "ally" ? "Alliance formed." : action === "trade" ? "Trade agreement opened." : action === "stop-trade" ? "Trade stopped." : "Alliance betrayed; trade remains open.";
     } else if (action === "missile" && this.pending?.type === "missile") {
       success = this.simulation.command({ type: "launch", cell, missile: this.pending.missile });
       successText = "Strategic launch sequence started.";
@@ -727,7 +736,22 @@ export class GameUI {
       }).join("")}</div>${this.simulation.config.devMode ? `<div class="dev-row"><button data-action="dev-resources">+ Testing resources</button></div>` : ""}`;
     } else if (this.panel === "diplomacy") {
       const target = this.simulation.nations[this.simulation.selectedNation - 1];
-      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Foreign affairs</p><h2>Diplomacy</h2><span>${target && target.id !== player?.id ? `Selected: ${escapeHtml(target.name)}` : "Select another full nation on the globe."}</span></div>${target && target.id !== player?.id && target.kind !== "tribe" ? `<div class="diplomacy-actions"><button data-diplomacy="trade" data-nation="${target.id}">Open trade</button><button data-diplomacy="alliance" data-nation="${target.id}">Offer alliance</button><button data-diplomacy="break" data-nation="${target.id}" class="danger-button">Break agreements</button></div>` : ""}`;
+      const fullNations = this.simulation.nations.filter((nation) => nation.alive && nation.kind !== "tribe" && nation.id !== player?.id);
+      const allies = fullNations.filter((nation) => player?.allies.includes(nation.id));
+      const touchingIds = new Set(player ? this.simulation.touchingNations(player.id) : []);
+      const touching = fullNations.filter((nation) => touchingIds.has(nation.id) && !player?.allies.includes(nation.id));
+      const notTrading = fullNations.filter((nation) => !player?.tradePartners.includes(nation.id));
+      const rows = (nations: typeof fullNations, action: "alliance" | "trade" | "betray", label: string): string => nations.length
+        ? nations.map((nation) => `<div class="diplomacy-row"><span><i>${escapeHtml(nation.emblem)}</i><b>${escapeHtml(nation.name)}</b></span><button data-diplomacy="${action}" data-nation="${nation.id}" class="${action === "betray" ? "danger-button" : ""}">${label}</button></div>`).join("")
+        : `<p class="diplomacy-empty">None</p>`;
+      const selected = target && target.id !== player?.id && target.kind !== "tribe" ? target : undefined;
+      const selectedTrading = Boolean(selected && player?.tradePartners.includes(selected.id));
+      const selectedAllied = Boolean(selected && player?.allies.includes(selected.id));
+      panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Foreign affairs</p><h2>Diplomacy</h2><span>All full nations trade by default. Alliances lock trade until betrayal.</span></div>
+        ${selected ? `<div class="diplomacy-selected"><span><i>${escapeHtml(selected.emblem)}</i><strong>${escapeHtml(selected.name)}</strong></span><div class="diplomacy-actions">${selectedAllied ? `<button data-diplomacy="betray" data-nation="${selected.id}" class="danger-button">Betray</button><button disabled title="Betray before stopping trade">Trade locked</button>` : `<button data-diplomacy="alliance" data-nation="${selected.id}">Ally</button><button data-diplomacy="${selectedTrading ? "stop_trade" : "trade"}" data-nation="${selected.id}">${selectedTrading ? "Stop trade" : "Start trade"}</button>`}</div></div>` : ""}
+        <div class="diplomacy-section"><h3>Allies <small>${allies.length}</small></h3>${rows(allies, "betray", "Betray")}</div>
+        <div class="diplomacy-section"><h3>Bordering nations <small>${touching.length}</small></h3>${rows(touching, "alliance", "Ally")}</div>
+        <div class="diplomacy-section"><h3>Not trading <small>${notTrading.length}</small></h3>${rows(notTrading, "trade", "Start trade")}</div>`;
     } else if (this.panel === "strategic") {
       panel.innerHTML = `${close}<div class="panel-header"><p class="eyebrow">Modern & Space eras</p><h2>Strategic command</h2><span>Missiles require a completed Silo. SAMs intercept automatically.</span></div><div class="weapon-list"><button data-missile="atomic"><i>△</i><div><strong>Atomic missile</strong><small>150 km blast · 90s fallout</small><span>6,000 ¤</span></div></button><button data-missile="hydrogen"><i>▲</i><div><strong>Hydrogen missile</strong><small>300 km blast · 90s fallout</small><span>12,000 ¤</span></div></button><button data-missile="mirv"><i>✣</i><div><strong>MIRV</strong><small>Five warheads · 90s fallout</small><span>21,000 ¤</span></div></button></div><button class="mars-button" data-action="mars"><span>◉</span><div><strong>Begin Mars Base project</strong><small>Requires Mars Habitation · 300 seconds · 18,000 ¤</small></div></button>`;
     }
@@ -780,6 +804,8 @@ export class GameUI {
       this.text("hud-emblem", player.emblem);
       this.text("hud-pop", compact(player.population));
       this.text("hud-cap", `/ ${compact(player.maxPopulation)}`);
+      const populationRate = this.simulation.populationGrowthPerSecond(player.id);
+      this.text("hud-pop-rate", `+${compact(populationRate)}/s`);
       this.text("hud-money", compact(player.money));
       this.text("hud-research", compact(player.research));
       this.text("hud-land", `${((player.land / Math.max(1, this.world.landCells.length)) * 100).toFixed(1)}%`);
@@ -787,7 +813,7 @@ export class GameUI {
       const treasury = this.simulation.treasuryBreakdown(player.id);
       const research = this.simulation.researchBreakdown(player.id);
       const populationTooltip = this.root.querySelector<HTMLElement>("#population-tooltip");
-      if (populationTooltip) populationTooltip.innerHTML = `<strong>Population capacity</strong><span>Operational Capitals <b>${compact(population.capitals)}</b></span><span>From land <b>${compact(population.land)}</b></span><span>From cities <b>${compact(population.cities)}</b></span><em>Total capacity ${compact(population.total)}</em>`;
+      if (populationTooltip) populationTooltip.innerHTML = `<strong>Population capacity</strong><span>Current growth <b>+${populationRate.toFixed(1)}/s</b></span><span>Operational Capitals <b>${compact(population.capitals)}</b></span><span>From land <b>${compact(population.land)}</b></span><span>From cities <b>${compact(population.cities)}</b></span><em>Total capacity ${compact(population.total)}</em>`;
       const treasuryTooltip = this.root.querySelector<HTMLElement>("#treasury-tooltip");
       if (treasuryTooltip) treasuryTooltip.innerHTML = `<strong>Treasury income / second</strong><span>Population taxes <b>${treasury.populationTaxes.toFixed(1)} ¤</b></span><span>Land & markets <b>${treasury.landAndMarkets.toFixed(1)} ¤</b></span><span>Trade <b>${treasury.trading.toFixed(1)} ¤</b></span><span>Warship piracy, est. <b>${treasury.piracyEstimate.toFixed(1)} ¤</b></span><em>Passive total ${treasury.totalPerSecond.toFixed(1)} ¤/s</em>`;
       const researchTooltip = this.root.querySelector<HTMLElement>("#research-tooltip");

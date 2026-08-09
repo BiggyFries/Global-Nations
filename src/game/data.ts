@@ -125,6 +125,22 @@ export const NATION_COLORS = [
   "#06d6a0", "#ef476f", "#a8dadc", "#c77dff", "#f4a261", "#2a9d8f", "#e9c46a", "#7bdff2",
 ];
 
+// Flags are visual identities rather than claims about a nation's real-world
+// location. The player chooses one; deterministic AI assignment keeps every
+// full nation recognizable even when several colors are close together.
+export const NATION_FLAGS = [
+  "🇺🇸", "🇨🇦", "🇲🇽", "🇧🇷", "🇦🇷", "🇨🇱", "🇬🇧", "🇫🇷", "🇩🇪", "🇮🇹",
+  "🇪🇸", "🇵🇹", "🇳🇴", "🇸🇪", "🇫🇮", "🇵🇱", "🇺🇦", "🇬🇷", "🇹🇷", "🇪🇬",
+  "🇳🇬", "🇰🇪", "🇿🇦", "🇪🇹", "🇲🇦", "🇮🇳", "🇵🇰", "🇨🇳", "🇯🇵", "🇰🇷",
+  "🇮🇩", "🇵🇭", "🇻🇳", "🇹🇭", "🇦🇺", "🇳🇿", "🇸🇦", "🇮🇷", "🇮🇶", "🇰🇿",
+  "🇲🇳", "🇸🇬", "🇲🇾", "🇵🇪", "🇨🇴", "🇻🇪", "🇨🇺", "🇮🇸", "🇨🇭", "🇦🇹",
+  "🇧🇪", "🇳🇱", "🇮🇪", "🇨🇿", "🇷🇴", "🇧🇬", "🇭🇺", "🇭🇷", "🇷🇸", "🇬🇪",
+  "🇦🇲", "🇦🇿", "🇮🇱", "🇯🇴", "🇦🇪", "🇶🇦", "🇧🇩", "🇳🇵", "🇱🇰", "🇲🇲",
+  "🇰🇭", "🇱🇦", "🇹🇼", "🇭🇰", "🇺🇿", "🇹🇲", "🇬🇭", "🇸🇳", "🇹🇿", "🇺🇬",
+  "🇨🇩", "🇦🇴", "🇿🇲", "🇿🇼", "🇲🇿", "🇲🇬", "🇩🇿", "🇹🇳", "🇸🇩", "🇸🇸",
+  "🇺🇾", "🇵🇾", "🇧🇴", "🇪🇨", "🇬🇹", "🇨🇷", "🇵🇦", "🇩🇴", "🇯🇲", "🇧🇸",
+];
+
 export const NATION_NAMES = [
   "Aurelia", "Boreal Union", "Caspian Republic", "Dawn Coast", "Emerald Compact", "Free Meridian",
   "Golden Steppe", "Highland Accord", "Indigo League", "Juniper State", "Kestrel Republic", "Lumen Pact",

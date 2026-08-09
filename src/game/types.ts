@@ -163,6 +163,7 @@ export interface TradeShip {
   cargo: number;
   active: boolean;
   piratedBy?: number;
+  routeCells?: number[];
 }
 
 export interface Warship {
@@ -181,6 +182,7 @@ export interface Warship {
   targetCell?: number;
   moveStartTick?: number;
   moveArrivalTick?: number;
+  routeCells?: number[];
 }
 
 export interface Building {
@@ -264,6 +266,7 @@ export interface GameConfig {
   tutorial: boolean;
   playerName: string;
   playerColor: string;
+  playerFlag?: string;
   devMode: boolean;
 }
 
@@ -285,7 +288,7 @@ export type GameCommand =
   | { type: "research"; techId: string }
   | { type: "upgrade_era" }
   | { type: "launch"; cell: number; missile: Exclude<MissileKind, "interceptor" | "warhead"> }
-  | { type: "diplomacy"; nationId: number; action: "alliance" | "trade" | "break" }
+  | { type: "diplomacy"; nationId: number; action: "alliance" | "trade" | "betray" | "stop_trade" | "break" }
   | { type: "start_mars"; cell: number }
   | { type: "dev_resources" }
   | { type: "dev_era" };

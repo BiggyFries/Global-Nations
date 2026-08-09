@@ -6,6 +6,7 @@ import {
   ERA_UPGRADE_SECONDS,
   MAX_BUILDING_LEVEL,
   NATION_COLORS,
+  NATION_FLAGS,
   NATION_NAMES,
   PERSONALITIES,
   TECHS,
@@ -36,7 +37,7 @@ import {
   type Warship,
   type WorldData,
 } from "./types";
-import { adjacentRiverIds, cellToLonLat, haversineKm, isPlayableLand, neighbors } from "./world";
+import { adjacentRiverIds, cellToLonLat, haversineKm, isPlayableLand, lonLatToCell, neighbors } from "./world";
 
 const SAVE_KEY = "global-nations-save-v2";
 const FULL_NATION_KINDS = new Set(["human", "ai"]);
@@ -44,6 +45,43 @@ const WARSHIP_COST = 1200;
 const MAX_WARSHIPS_PER_NATION = 8;
 const MIN_NATION_POPULATION = 10;
 const CAPITAL_POPULATION = 7600;
+const MIN_BUILDING_SPACING_CELLS = 2;
+const FORTRESS_DEFENSE_RANGE_KM = 450;
+const WARSHIP_PURSUIT_RANGE_KM = 20_050;
+
+class CellMinHeap {
+  private readonly items: Array<{ cell: number; score: number }> = [];
+  get size(): number { return this.items.length; }
+  push(cell: number, score: number): void {
+    const item = { cell, score };
+    this.items.push(item);
+    let index = this.items.length - 1;
+    while (index > 0) {
+      const parent = (index - 1) >> 1;
+      if (this.items[parent].score <= score) break;
+      this.items[index] = this.items[parent];
+      index = parent;
+    }
+    this.items[index] = item;
+  }
+  pop(): { cell: number; score: number } | undefined {
+    const root = this.items[0];
+    const tail = this.items.pop();
+    if (!tail || this.items.length === 0) return root;
+    let index = 0;
+    while (true) {
+      const left = index * 2 + 1;
+      const right = left + 1;
+      if (left >= this.items.length) break;
+      const child = right < this.items.length && this.items[right].score < this.items[left].score ? right : left;
+      if (this.items[child].score >= tail.score) break;
+      this.items[index] = this.items[child];
+      index = child;
+    }
+    this.items[index] = tail;
+    return root;
+  }
+}
 
 function emptyNationStats(): Nation["stats"] {
   return {
@@ -175,6 +213,7 @@ export class RoomSimulation {
   private readonly pendingOwnerChanges = new Map<number, number>();
   private frontierRevision = -1;
   private frontierByOwner = new Map<number, Map<number, number[]>>();
+  private readonly waterRouteCache = new Map<string, number[]>();
   ownershipRevision = 0;
   mapRevision = 0;
   lastSaveBytes = 0;
@@ -189,6 +228,7 @@ export class RoomSimulation {
       tutorial: config?.tutorial ?? true,
       playerName: config?.playerName ?? "New Nation",
       playerColor: config?.playerColor ?? "#48a8ff",
+      playerFlag: config?.playerFlag ?? NATION_FLAGS[0],
       devMode: config?.devMode ?? false,
     };
     this.random = new SeededRandom(this.config.seed || 1);
@@ -207,6 +247,7 @@ export class RoomSimulation {
     this.falloutUntil.fill(0);
     this.activeFalloutCells.clear();
     this.pendingOwnerChanges.clear();
+    this.waterRouteCache.clear();
     this.ownershipRevision = 0;
     this.mapRevision = 0;
     this.frontierRevision = -1;
@@ -235,7 +276,8 @@ export class RoomSimulation {
     this.spawnDeadline = 20 * TICKS_PER_SECOND;
     this.reservedCell = this.findAutoSpawn([]);
     this.selectedCell = this.reservedCell;
-    this.createNation("human", config.playerName || "New Nation", config.playerColor, config.difficulty, 0);
+    const player = this.createNation("human", config.playerName || "New Nation", config.playerColor, config.difficulty, 0);
+    player.emblem = config.playerFlag || NATION_FLAGS[0];
     this.addEvent("info", "Choose your Capital. You may move the reservation until the 20-second timer ends.");
   }
 
@@ -245,7 +287,7 @@ export class RoomSimulation {
       name,
       kind,
       color,
-      emblem: kind === "tribe" ? "●" : EMBLEMS[index % EMBLEMS.length],
+      emblem: kind === "tribe" ? "●" : NATION_FLAGS[index % NATION_FLAGS.length] ?? EMBLEMS[index % EMBLEMS.length],
       capital: -1,
       population: kind === "tribe" ? 2600 : 7600,
       maxPopulation: kind === "tribe" ? 5500 : 12000,
@@ -364,7 +406,7 @@ export class RoomSimulation {
     return success;
   }
 
-  startFriendMatch(config: GameConfig, players: Array<{ name: string; color: string }>, localPlayerId: number): void {
+  startFriendMatch(config: GameConfig, players: Array<{ name: string; color: string; flag?: string }>, localPlayerId: number): void {
     const fullConfig = { ...config, aiCount: Math.max(config.aiCount, players.length - 1), tutorial: false };
     this.playerId = 1;
     this.start(fullConfig);
@@ -374,6 +416,7 @@ export class RoomSimulation {
       nation.kind = "human";
       nation.name = players[index].name;
       nation.color = players[index].color;
+      nation.emblem = players[index].flag || nation.emblem;
       nation.disconnected = false;
     }
     this.playerId = Math.max(1, Math.min(players.length, localPlayerId));
@@ -545,6 +588,7 @@ export class RoomSimulation {
       this.claimSpawn(tribe, cell, 2);
       occupied.push(cell);
     }
+    this.initializeDefaultTrade();
     this.mode = "playing";
     this.recalculateAllNations();
     this.selectedNation = this.owner[this.selectedCell];
@@ -596,21 +640,11 @@ export class RoomSimulation {
       if (!nation.alive) continue;
       if (!nation.stats) nation.stats = { ...emptyNationStats(), peakLand: nation.land };
       nation.population = Math.max(MIN_NATION_POPULATION, nation.population);
-      const levels = this.buildingLevels(nation.id);
-      const hasGardens = this.hasCompletedWonder("gardens", nation.id);
-      const hasArchive = this.hasCompletedWonder("archive", nation.id);
       // Capacity scales sublinearly with territory, so compact nations remain viable
       // while very large nations cannot turn every new cell into linear manpower.
       nation.maxPopulation = this.populationBreakdown(nation.id).total;
-      const populationRatio = Math.min(1, nation.population / Math.max(1, nation.maxPopulation));
-      const publicHealth = this.hasTech(nation, "Public Health") ? 1.25 : 1;
-      const growth = (18 + Math.pow(Math.max(1, nation.population), 0.72) * 0.13)
-        * Math.pow(Math.max(0, 1 - populationRatio), 0.7)
-        * 2.35
-        * (hasGardens ? 1.15 : 1)
-        * publicHealth;
+      const growth = this.populationGrowthPerSecond(nation.id);
       if (nation.population < nation.maxPopulation) nation.population = Math.min(nation.maxPopulation, nation.population + growth);
-      const eraIndex = ERA_ORDER.indexOf(nation.era);
       const treasury = this.treasuryBreakdown(nation.id);
       nation.money += treasury.totalPerSecond;
       nation.stats.moneyEarned += treasury.totalPerSecond;
@@ -621,6 +655,24 @@ export class RoomSimulation {
         nation.stats.researchGenerated += researchGain;
       }
       nation.generalLevel = Math.min(10, 1 + Math.floor(nation.generalXp / 120));
+    }
+  }
+
+  populationGrowthPerSecond(ownerId: number): number {
+    const nation = this.nation(ownerId);
+    if (!nation?.alive || nation.population >= nation.maxPopulation) return 0;
+    const populationRatio = Math.min(1, nation.population / Math.max(1, nation.maxPopulation));
+    return (18 + Math.pow(Math.max(1, nation.population), 0.72) * 0.13)
+      * Math.pow(Math.max(0, 1 - populationRatio), 0.7)
+      * 2.35
+      * (this.hasCompletedWonder("gardens", nation.id) ? 1.15 : 1)
+      * (this.hasTech(nation, "Public Health") ? 1.25 : 1);
+  }
+
+  private initializeDefaultTrade(): void {
+    const fullNations = this.nations.filter((nation) => nation.kind === "human" || nation.kind === "ai");
+    for (const nation of fullNations) {
+      nation.tradePartners = fullNations.filter((other) => other.id !== nation.id).map((other) => other.id);
     }
   }
 
@@ -847,6 +899,139 @@ export class RoomSimulation {
     return isPlayableLand(cell, this.world) && adjacentRiverIds(cell, this.world).length > 0;
   }
 
+  private isNavigableWater(cell: number): boolean {
+    return cell >= 0 && cell < this.owner.length
+      && (this.world.terrain[cell] === TerrainKind.Ocean || (this.world.riverMask?.[cell] ?? 0) > 0);
+  }
+
+  private nearestNavigableWater(cell: number): number {
+    if (this.isNavigableWater(cell)) return cell;
+    const adjacent = neighbors(cell, this.world).filter((next) => this.isNavigableWater(next));
+    if (!adjacent.length) return -1;
+    adjacent.sort((a, b) => haversineKm(a, cell, this.world) - haversineKm(b, cell, this.world) || a - b);
+    return adjacent[0];
+  }
+
+  private navigableWaterBerths(cell: number, towardCell?: number): number[] {
+    if (this.isNavigableWater(cell)) return [cell];
+    const adjacent = neighbors(cell, this.world).filter((next) => this.isNavigableWater(next));
+    adjacent.sort((a, b) => {
+      if (towardCell !== undefined) {
+        const towardDifference = haversineKm(a, towardCell, this.world) - haversineKm(b, towardCell, this.world);
+        if (Math.abs(towardDifference) > 0.001) return towardDifference;
+      }
+      return haversineKm(a, cell, this.world) - haversineKm(b, cell, this.world) || a - b;
+    });
+    return adjacent;
+  }
+
+  private coastToCoastWaterRoute(sourceCell: number, targetCell: number): { route: number[]; distance: number } | undefined {
+    const sourceBerths = this.navigableWaterBerths(sourceCell, targetCell);
+    const targetBerths = this.navigableWaterBerths(targetCell, sourceCell);
+    const berthPairs = sourceBerths.flatMap((sourceWater) => targetBerths.map((targetWater) => ({
+      sourceWater,
+      targetWater,
+      directDistance: haversineKm(sourceWater, targetWater, this.world),
+    })));
+    berthPairs.sort((a, b) => a.directDistance - b.directDistance || a.sourceWater - b.sourceWater || a.targetWater - b.targetWater);
+    let best: { route: number[]; distance: number } | undefined;
+    for (const pair of berthPairs) {
+      const water = this.waterRoute(pair.sourceWater, pair.targetWater);
+      if (!water) continue;
+      const route = [sourceCell, ...water, targetCell];
+      const distance = this.routeDistance(route);
+      if (!best || distance < best.distance) best = { route, distance };
+      // The best direct berth pair is normally the shortest route. Keep a
+      // small fallback window for enclosed bays without multiplying global
+      // pathfinding work across every coast candidate.
+      if (best && pair.directDistance > best.distance) break;
+    }
+    return best;
+  }
+
+  private waterOnlyRouteToCell(sourceCell: number, targetCell: number): { targetWater: number; route: number[]; distance: number } | undefined {
+    if (!this.isNavigableWater(sourceCell)) return undefined;
+    let best: { targetWater: number; route: number[]; distance: number } | undefined;
+    for (const targetWater of this.navigableWaterBerths(targetCell, sourceCell)) {
+      const route = this.waterRoute(sourceCell, targetWater);
+      if (!route) continue;
+      const distance = this.routeDistance(route);
+      if (!best || distance < best.distance) best = { targetWater, route, distance };
+    }
+    return best;
+  }
+
+  private waterRoute(sourceCell: number, targetCell: number): number[] | undefined {
+    if (!this.isNavigableWater(sourceCell) || !this.isNavigableWater(targetCell)) return undefined;
+    if (sourceCell === targetCell) return [sourceCell];
+    const cacheKey = `${sourceCell}:${targetCell}`;
+    const cached = this.waterRouteCache.get(cacheKey);
+    if (cached) return cached.slice();
+    const queue = new CellMinHeap();
+    const costs = new Map<number, number>([[sourceCell, 0]]);
+    const cameFrom = new Map<number, number>();
+    queue.push(sourceCell, haversineKm(sourceCell, targetCell, this.world) / 45);
+    let visited = 0;
+    while (queue.size && visited < 220_000) {
+      const current = queue.pop()!.cell;
+      visited += 1;
+      if (current === targetCell) {
+        const route = [current];
+        while (cameFrom.has(route[route.length - 1])) route.push(cameFrom.get(route[route.length - 1])!);
+        route.reverse();
+        this.waterRouteCache.set(cacheKey, route);
+        this.waterRouteCache.set(`${targetCell}:${sourceCell}`, route.slice().reverse());
+        if (this.waterRouteCache.size > 160) this.waterRouteCache.delete(this.waterRouteCache.keys().next().value as string);
+        return route.slice();
+      }
+      const currentCost = costs.get(current);
+      if (currentCost === undefined) continue;
+      for (const next of neighbors(current, this.world)) {
+        if (!this.isNavigableWater(next)) continue;
+        const nextCost = currentCost + 1;
+        if (nextCost >= (costs.get(next) ?? Number.POSITIVE_INFINITY)) continue;
+        costs.set(next, nextCost);
+        cameFrom.set(next, current);
+        queue.push(next, nextCost + haversineKm(next, targetCell, this.world) / 45);
+      }
+    }
+    return undefined;
+  }
+
+  private routeDistance(route: number[]): number {
+    let distance = 0;
+    for (let index = 1; index < route.length; index += 1) distance += haversineKm(route[index - 1], route[index], this.world);
+    return distance;
+  }
+
+  private routeCellAtProgress(route: number[] | undefined, progress: number, fallback: number): number {
+    if (!route?.length) return fallback;
+    return route[Math.min(route.length - 1, Math.max(0, Math.round(progress * (route.length - 1))))];
+  }
+
+  private hydrateLegacyShipRoutes(): void {
+    for (const fleet of this.navalExpeditions) {
+      if (fleet.routeCells?.length || fleet.routeKind === "river") continue;
+      const sourceWater = this.nearestNavigableWater(fleet.sourceCell);
+      const targetWater = this.nearestNavigableWater(fleet.targetCell);
+      const route = sourceWater >= 0 && targetWater >= 0 ? this.waterRoute(sourceWater, targetWater) : undefined;
+      if (route) fleet.routeCells = [fleet.sourceCell, ...route, fleet.targetCell];
+    }
+    for (const ship of this.tradeShips) {
+      if (ship.routeCells?.length) continue;
+      const sourceWater = this.nearestNavigableWater(ship.sourceCell);
+      const targetWater = this.nearestNavigableWater(ship.targetCell);
+      const route = sourceWater >= 0 && targetWater >= 0 ? this.waterRoute(sourceWater, targetWater) : undefined;
+      if (route) ship.routeCells = [ship.sourceCell, ...route, ship.targetCell];
+    }
+    for (const warship of this.warships) {
+      if (this.isNavigableWater(warship.cell)) continue;
+      const berth = this.nearestNavigableWater(warship.cell);
+      if (berth >= 0) warship.cell = berth;
+      else warship.active = false;
+    }
+  }
+
   private riverFleetRoute(ownerId: number, targetCell: number): { sourceCell: number; routeCells: number[]; riverName: string; distance: number } | undefined {
     const targetRiverIds = adjacentRiverIds(targetCell, this.world);
     if (!targetRiverIds.length || !this.world.rivers?.length) return undefined;
@@ -945,15 +1130,24 @@ export class RoomSimulation {
       riverName = riverRoute.riverName;
     } else {
       const coastalCells = this.world.landCells.filter((cell) => this.owner[cell] === ownerId && this.isCoastalLand(cell));
-      const coastalPorts = portCells.filter((cell) => this.isCoastalLand(cell));
-      const sources = coastalPorts.length ? coastalPorts : coastalCells;
+      const sources = coastalCells;
       if (!sources.length) {
         if (ownerId === this.playerId) this.addEvent("warn", "Reach a coastline or complete a coastal Port before launching an ocean fleet.");
         return this.fail("Reach a coastline or complete a coastal Port before launching an ocean fleet.");
       }
+      if (!this.navigableWaterBerths(targetCell).length) return this.fail("No navigable water reaches that coast.");
       sources.sort((a, b) => haversineKm(a, targetCell, this.world) - haversineKm(b, targetCell, this.world));
-      sourceCell = sources[0];
-      distance = haversineKm(sourceCell, targetCell, this.world);
+      let bestOceanRoute: { source: number; route: number[]; distance: number } | undefined;
+      for (const source of sources.slice(0, 8)) {
+        const waterRoute = this.coastToCoastWaterRoute(source, targetCell);
+        if (!waterRoute) continue;
+        bestOceanRoute = { source, ...waterRoute };
+        break;
+      }
+      if (!bestOceanRoute) return this.fail("No continuous ocean route connects your coast to that landing.");
+      sourceCell = bestOceanRoute.source;
+      routeCells = bestOceanRoute.route;
+      distance = bestOceanRoute.distance;
       routeKind = "ocean";
     }
     const rangeByEra = [5000, 8500, 13000, 21000, 21000][ERA_ORDER.indexOf(nation.era)];
@@ -1065,10 +1259,37 @@ export class RoomSimulation {
     }
   }
 
+  private mobilizedPopulation(ownerId: number): number {
+    const nation = this.nation(ownerId);
+    if (!nation) return 0;
+    const fronts = this.attacks
+      .filter((attack) => attack.active && attack.attacker === ownerId)
+      .reduce((total, attack) => total + Math.max(0, attack.troops), 0);
+    const fleets = this.navalExpeditions
+      .filter((fleet) => fleet.active && fleet.owner === ownerId)
+      .reduce((total, fleet) => total + Math.max(0, fleet.committedPopulation), 0);
+    return Math.max(1, nation.population + fronts + fleets);
+  }
+
+  attackCaptureIntervalTicks(attackerId: number, defenderId: number): number {
+    // Seven ticks is the common pace for neutral land and evenly matched
+    // nations. Population superiority changes cadence, but never removes the
+    // defender's terrain and structure attrition calculation.
+    if (defenderId <= 0) return 7;
+    const ratio = this.mobilizedPopulation(attackerId) / Math.max(1, this.mobilizedPopulation(defenderId));
+    if (ratio >= 4) return 3;
+    if (ratio >= 2) return 5;
+    if (ratio >= 0.8) return 7;
+    if (ratio >= 0.5) return 10;
+    if (ratio >= 0.25) return 13;
+    return 16;
+  }
+
   private updateAttacks(): void {
     for (const attack of this.attacks) {
       if (!attack.active) continue;
-      if ((this.tick - attack.startedTick) % 5 !== 0) continue;
+      const captureInterval = this.attackCaptureIntervalTicks(attack.attacker, attack.defender);
+      if ((this.tick - attack.startedTick) % captureInterval !== 0) continue;
       const attacker = this.nation(attack.attacker);
       const defender = this.nation(attack.defender);
       if (!attacker?.alive || (attack.defender > 0 && !defender?.alive)) {
@@ -1116,7 +1337,7 @@ export class RoomSimulation {
         const falloutMultiplier = this.falloutUntil[target] > this.tick ? 20 : 1;
         let normalDefense = 0;
         if (defender) {
-          const localFortress = this.buildings.find((building) => building.owner === defender.id && building.type === "fortress" && building.state === "completed" && haversineKm(building.cell, target, this.world) < 450);
+          const localFortress = this.buildings.find((building) => building.owner === defender.id && building.type === "fortress" && building.state === "completed" && haversineKm(building.cell, target, this.world) < FORTRESS_DEFENSE_RANGE_KM);
           const capital = this.buildings.some((building) => building.owner === defender.id && building.type === "capital" && building.cell === target && building.state === "completed" && building.integrity > 0);
           const defenseTech = 1 + ERA_ORDER.indexOf(defender.era) * 0.12 + (defender.generalLevel - 1) * 0.025;
           const populationDefense = defender.population / Math.max(1, defender.land);
@@ -1124,7 +1345,7 @@ export class RoomSimulation {
           normalDefense = populationDefense * defenseTech * fortressBonus * (capital ? 1.8 : 1) * this.cellDefenseMultiplier[target];
         }
         const sustainedAttrition = attack.troops
-          * (attack.defender === 0 ? 0.0045 : 0.0085)
+          * (attack.defender === 0 ? 0.007 : 0.0085)
           * terrain.attackLoss
           * falloutMultiplier;
         const defensiveTerrain = attack.countered ? 1 : terrain.attackLoss;
@@ -1216,6 +1437,10 @@ export class RoomSimulation {
     if (this.owner[cell] !== ownerId) return this.fail("Select land owned by your nation.");
     if (this.falloutUntil[cell] > this.tick) return this.fail("Construction is blocked by fallout.");
     if (this.buildings.some((building) => building.cell === cell && building.integrity > 0)) return this.fail("That territory already contains a structure.");
+    const tooClose = this.buildings.some((building) =>
+      building.integrity > 0
+      && wrappedDistanceSquared(building.cell, cell, this.world) < MIN_BUILDING_SPACING_CELLS * MIN_BUILDING_SPACING_CELLS);
+    if (tooClose) return this.fail("Leave at least one clear territory cell between buildings.");
     if (ERA_ORDER.indexOf(nation.era) < ERA_ORDER.indexOf(definition.era)) return this.fail(`${definition.name} unlocks in the ${definition.era} Era.`);
     if (definition.coastal && !this.isCoastalLand(cell) && !this.isRiverbank(cell)) return this.fail(`${definition.name} must be placed on coastal or riverbank land.`);
     if (type === "silo" && !this.hasTech(nation, "Strategic Rocketry")) return this.fail("Research Strategic Rocketry first.");
@@ -1325,9 +1550,11 @@ export class RoomSimulation {
     if (ERA_ORDER.indexOf(nation.era) < ERA_ORDER.indexOf("Medieval")) return this.fail("Warships unlock in the Medieval Era.");
     if (this.warships.filter((ship) => ship.owner === ownerId && ship.active).length >= MAX_WARSHIPS_PER_NATION) return this.fail(`Warship limit reached (${MAX_WARSHIPS_PER_NATION}).`);
     if (nation.money < WARSHIP_COST) return this.fail(`Need ${Math.ceil(WARSHIP_COST - nation.money).toLocaleString()} more ¤ for a Warship.`);
+    const berthCell = this.nearestNavigableWater(port.cell);
+    if (berthCell < 0) return this.fail("This Port has no navigable water berth.");
     nation.money -= WARSHIP_COST;
     this.warships.push({
-      id: this.nextWarshipId++, owner: ownerId, portId, cell: port.cell,
+      id: this.nextWarshipId++, owner: ownerId, portId, cell: berthCell,
       health: 100 + (port.level - 1) * 8, maxHealth: 100 + (port.level - 1) * 8,
       state: "patrol", lastFireTick: this.tick, active: true,
     });
@@ -1340,18 +1567,15 @@ export class RoomSimulation {
     const warship = this.warships.find((ship) => ship.id === warshipId && ship.owner === ownerId && ship.active);
     const owner = this.nation(ownerId);
     if (!warship || !owner?.alive) return this.fail("Select one of your active Warships.");
-    const navigable = (cell: number): boolean => cell >= 0 && cell < this.owner.length
-      && (this.world.terrain[cell] === TerrainKind.Ocean || (this.world.riverMask?.[cell] ?? 0) > 0);
-    const targetCell = navigable(requestedCell)
-      ? requestedCell
-      : neighbors(requestedCell, this.world).find(navigable) ?? -1;
-    if (targetCell < 0) return this.fail("Warships move through ocean, lake, or major-river water.");
-    const sourceCell = warship.state === "moving" && warship.targetCell !== undefined ? warship.targetCell : warship.cell;
-    const distance = haversineKm(sourceCell, targetCell, this.world);
+    const sourceCell = this.currentWarshipCell(warship);
+    const waterRoute = this.waterOnlyRouteToCell(sourceCell, requestedCell);
+    if (!waterRoute) return this.fail("No continuous ocean, lake, or major-river route reaches that position.");
+    warship.cell = sourceCell;
     warship.sourceCell = sourceCell;
-    warship.targetCell = targetCell;
+    warship.targetCell = waterRoute.targetWater;
+    warship.routeCells = waterRoute.route;
     warship.moveStartTick = this.tick;
-    warship.moveArrivalTick = this.tick + Math.round(Math.max(2, Math.min(28, distance / 520)) * TICKS_PER_SECOND);
+    warship.moveArrivalTick = this.tick + Math.round(Math.max(2, Math.min(28, waterRoute.distance / 520)) * TICKS_PER_SECOND);
     warship.state = "moving";
     warship.targetId = undefined;
     warship.targetType = undefined;
@@ -1374,14 +1598,17 @@ export class RoomSimulation {
         if (!targets.length) continue;
         targets.sort((a, b) => a.id - b.id);
         const target = targets[(port.id + Math.floor(this.tick / (25 * TICKS_PER_SECOND))) % targets.length];
-        const distance = haversineKm(port.cell, target.cell, this.world);
+        const waterRoute = this.coastToCoastWaterRoute(port.cell, target.cell);
+        if (!waterRoute) continue;
+        const routeCells = waterRoute.route;
+        const distance = waterRoute.distance;
         const portEfficiency = 1 + Math.max(0, port.level - 1) * 0.025;
         const travelTicks = Math.round(Math.max(9, Math.min(34, distance / (430 * portEfficiency))) * TICKS_PER_SECOND);
         const cargo = Math.round((180 + distance * 0.035) * portEfficiency * 3);
         this.tradeShips.push({
           id: this.nextTradeShipId++, owner: owner.id, partner: target.owner, sourcePort: port.id, targetPort: target.id,
           sourceCell: port.cell, targetCell: target.cell, launchTick: this.tick, arrivalTick: this.tick + travelTicks,
-          cargo, active: true,
+          cargo, active: true, routeCells,
         });
         port.cooldownUntil = this.tick + Math.round((25 / portEfficiency) * TICKS_PER_SECOND);
       }
@@ -1404,19 +1631,124 @@ export class RoomSimulation {
       this.addEvent("good", `${owner?.name ?? "A nation"} completed a Port trade voyage worth ${ship.cargo.toLocaleString()} ¤.`);
       [ship.sourcePort, ship.targetPort] = [ship.targetPort, ship.sourcePort];
       [ship.sourceCell, ship.targetCell] = [ship.targetCell, ship.sourceCell];
+      ship.routeCells = ship.routeCells?.slice().reverse();
       ship.launchTick = this.tick;
-      const distance = haversineKm(ship.sourceCell, ship.targetCell, this.world);
+      const distance = this.routeDistance(ship.routeCells ?? [ship.sourceCell, ship.targetCell]);
       ship.arrivalTick = this.tick + Math.round(Math.max(9, Math.min(34, distance / 430)) * TICKS_PER_SECOND);
     }
   }
 
   private isFriendly(ownerId: number, otherId: number): boolean {
     const nation = this.nation(ownerId);
-    return ownerId === otherId || Boolean(nation?.allies.includes(otherId)) || Boolean(nation?.tradePartners.includes(otherId));
+    return ownerId === otherId || Boolean(nation?.allies.includes(otherId));
   }
 
   private areAllied(ownerId: number, otherId: number): boolean {
     return otherId > 0 && Boolean(this.nation(ownerId)?.allies.includes(otherId));
+  }
+
+  private currentWarshipCell(warship: Warship): number {
+    if (!warship.routeCells?.length || warship.moveStartTick === undefined || warship.moveArrivalTick === undefined) return warship.cell;
+    const progress = Math.max(0, Math.min(1, (this.tick - warship.moveStartTick) / Math.max(1, warship.moveArrivalTick - warship.moveStartTick)));
+    return this.routeCellAtProgress(warship.routeCells, progress, warship.cell);
+  }
+
+  private currentTradeShipCell(ship: TradeShip): number {
+    const progress = Math.max(0, Math.min(1, (this.tick - ship.launchTick) / Math.max(1, ship.arrivalTick - ship.launchTick)));
+    return this.routeCellAtProgress(ship.routeCells, progress, ship.targetCell);
+  }
+
+  private currentFleetCell(fleet: NavalExpedition): number {
+    const duration = Math.max(1, fleet.arrivalTick - fleet.launchTick);
+    const outbound = Math.max(0, Math.min(1, (this.tick - fleet.launchTick) / duration));
+    const returnProgress = fleet.retreating
+      ? Math.max(0, Math.min(1, (this.tick - fleet.retreatStartTick) / Math.max(1, fleet.retreatArrivalTick - fleet.retreatStartTick)))
+      : 0;
+    const progress = fleet.retreating ? fleet.retreatStartProgress * (1 - returnProgress) : outbound;
+    return this.routeCellAtProgress(fleet.routeCells, progress, fleet.targetCell);
+  }
+
+  private setWarshipCourse(
+    warship: Warship,
+    targetCell: number,
+    state: "moving" | "engaging",
+    targetType?: Warship["targetType"],
+    targetId?: number,
+  ): boolean {
+    const sourceCell = this.currentWarshipCell(warship);
+    const waterRoute = this.waterOnlyRouteToCell(sourceCell, targetCell);
+    if (!waterRoute) return false;
+    warship.cell = sourceCell;
+    warship.sourceCell = sourceCell;
+    warship.targetCell = waterRoute.targetWater;
+    warship.routeCells = waterRoute.route;
+    warship.moveStartTick = this.tick;
+    warship.moveArrivalTick = this.tick + Math.round(Math.max(2, Math.min(28, waterRoute.distance / 520)) * TICKS_PER_SECOND);
+    warship.state = state;
+    warship.targetType = targetType;
+    warship.targetId = targetId;
+    return true;
+  }
+
+  private clearWarshipCourse(warship: Warship): void {
+    warship.cell = this.currentWarshipCell(warship);
+    warship.sourceCell = undefined;
+    warship.targetCell = undefined;
+    warship.routeCells = undefined;
+    warship.moveStartTick = undefined;
+    warship.moveArrivalTick = undefined;
+    warship.targetId = undefined;
+    warship.targetType = undefined;
+  }
+
+  private resolveWarshipEngagement(warship: Warship): boolean {
+    const owner = this.nation(warship.owner);
+    if (!owner || !warship.targetType || warship.targetId === undefined) return false;
+    if (warship.targetType === "trade") {
+      const target = this.tradeShips.find((ship) => ship.id === warship.targetId && ship.active);
+      if (!target || this.isFriendly(warship.owner, target.owner)) return false;
+      const targetCell = this.currentTradeShipCell(target);
+      if (haversineKm(warship.cell, targetCell, this.world) > 220) {
+        return this.setWarshipCourse(warship, targetCell, "engaging", "trade", target.id);
+      }
+      target.active = false;
+      target.piratedBy = warship.owner;
+      owner.money += target.cargo;
+      owner.stats.moneyEarned += target.cargo;
+      owner.stats.piracyStolen += target.cargo;
+      this.addEvent("warn", `${owner.name}'s Warship pirated a trade ship carrying ${target.cargo.toLocaleString()} ¤.`);
+    } else if (warship.targetType === "transport") {
+      const target = this.navalExpeditions.find((fleet) => fleet.id === warship.targetId && fleet.active && !fleet.resolved);
+      if (!target || this.isFriendly(warship.owner, target.owner)) return false;
+      const targetCell = this.currentFleetCell(target);
+      if (haversineKm(warship.cell, targetCell, this.world) > 220) {
+        return this.setWarshipCourse(warship, targetCell, "engaging", "transport", target.id);
+      }
+      target.committedPopulation = 0;
+      target.active = false;
+      target.resolved = true;
+      this.addEvent("danger", `${owner.name}'s Warship destroyed ${this.nation(target.owner)?.name ?? "a hostile"} transport fleet at sea.`);
+    } else {
+      const target = this.warships.find((ship) => ship.id === warship.targetId && ship.active);
+      if (!target || this.isFriendly(warship.owner, target.owner)) return false;
+      const targetCell = this.currentWarshipCell(target);
+      if (haversineKm(warship.cell, targetCell, this.world) > 220) {
+        return this.setWarshipCourse(warship, targetCell, "engaging", "warship", target.id);
+      }
+      const targetOwner = this.nation(target.owner);
+      target.health = Math.max(0, target.health - (10 + ERA_ORDER.indexOf(owner.era) * 2));
+      warship.health = Math.max(0, warship.health - (8 + ERA_ORDER.indexOf(targetOwner?.era ?? "Ancient") * 2));
+      if (target.health <= 0) {
+        target.active = false;
+        this.addEvent("danger", `${owner.name}'s Warship destroyed a hostile Warship.`);
+      }
+      if (warship.health <= 0) {
+        warship.active = false;
+        this.addEvent("danger", `${owner.name} lost a Warship in battle.`);
+      }
+    }
+    warship.lastFireTick = this.tick;
+    return false;
   }
 
   private updateWarships(): void {
@@ -1427,13 +1759,33 @@ export class RoomSimulation {
         warship.active = false;
         continue;
       }
+      if (!this.isNavigableWater(warship.cell)) {
+        const waterCell = this.nearestNavigableWater(warship.cell);
+        if (waterCell < 0) {
+          warship.active = false;
+          continue;
+        }
+        warship.cell = waterCell;
+      }
+      if (warship.routeCells?.length) warship.cell = this.currentWarshipCell(warship);
+      if ((warship.state === "moving" || warship.state === "engaging") && this.tick < (warship.moveArrivalTick ?? this.tick)) continue;
       if (warship.state === "moving") {
-        if (this.tick < (warship.moveArrivalTick ?? this.tick)) continue;
+        this.clearWarshipCourse(warship);
+        warship.state = "patrol";
+      } else if (warship.state === "engaging") {
         warship.cell = warship.targetCell ?? warship.cell;
+        const targetType = warship.targetType;
+        const targetId = warship.targetId;
+        warship.routeCells = undefined;
         warship.sourceCell = undefined;
         warship.targetCell = undefined;
         warship.moveStartTick = undefined;
         warship.moveArrivalTick = undefined;
+        warship.targetType = targetType;
+        warship.targetId = targetId;
+        const pursuing = this.resolveWarshipEngagement(warship);
+        if (!warship.active || pursuing) continue;
+        this.clearWarshipCourse(warship);
         warship.state = "patrol";
       }
       if (warship.state === "repairing") {
@@ -1447,61 +1799,27 @@ export class RoomSimulation {
         warship.targetType = undefined;
         continue;
       }
-      if (this.tick % 5 !== 0) continue;
-      const transports = this.navalExpeditions
-        .filter((fleet) => fleet.active && !fleet.resolved && !this.isFriendly(warship.owner, fleet.owner))
-        .filter((fleet) => haversineKm(warship.cell, fleet.targetCell, this.world) <= 6000)
-        .sort((a, b) => a.id - b.id);
-      const hostileWarships = this.warships
-        .filter((ship) => ship.active && ship.id !== warship.id && !this.isFriendly(warship.owner, ship.owner))
-        .filter((ship) => haversineKm(warship.cell, ship.cell, this.world) <= 6000)
-        .sort((a, b) => a.id - b.id);
-      const trade = this.tradeShips
-        .filter((ship) => ship.active && !this.isFriendly(warship.owner, ship.owner))
-        .filter((ship) => haversineKm(warship.cell, ship.targetCell, this.world) <= 6000)
-        .sort((a, b) => a.id - b.id);
-      if (transports.length) {
-        const target = transports[0];
-        warship.state = "engaging";
-        warship.targetType = "transport";
-        warship.targetId = target.id;
-        target.committedPopulation = 0;
-        target.active = false;
-        target.resolved = true;
-        this.addEvent("danger", `${owner.name}'s Warship shot down ${this.nation(target.owner)?.name ?? "a hostile"} transport fleet before it reached land.`);
-      } else if (hostileWarships.length) {
-        const target = hostileWarships[0];
-        const targetOwner = this.nation(target.owner);
-        warship.state = "engaging";
-        warship.targetType = "warship";
-        warship.targetId = target.id;
-        target.health = Math.max(0, target.health - (10 + ERA_ORDER.indexOf(owner.era) * 2));
-        warship.health = Math.max(0, warship.health - (8 + ERA_ORDER.indexOf(targetOwner?.era ?? "Ancient") * 2));
-        if (target.health <= 0) {
-          target.active = false;
-          this.addEvent("danger", `${owner.name}'s Warship destroyed a hostile Warship.`);
-        }
-        if (warship.health <= 0) {
-          warship.active = false;
-          this.addEvent("danger", `${owner.name} lost a Warship in battle.`);
-        }
-      } else if (trade.length) {
-        const target = trade[0];
-        warship.state = "engaging";
-        warship.targetType = "trade";
-        warship.targetId = target.id;
-        target.active = false;
-        target.piratedBy = warship.owner;
-      owner.money += target.cargo;
-        owner.stats.moneyEarned += target.cargo;
-        owner.stats.piracyStolen += target.cargo;
-        this.addEvent("warn", `${owner.name}'s Warship pirated a trade ship carrying ${target.cargo.toLocaleString()} ¤.`);
-      } else {
-        warship.state = "patrol";
-        warship.targetType = undefined;
-        warship.targetId = undefined;
+      if (this.tick % TICKS_PER_SECOND !== 0) continue;
+      const candidates: Array<{ type: NonNullable<Warship["targetType"]>; id: number; cell: number; distance: number }> = [];
+      for (const ship of this.tradeShips) {
+        if (!ship.active || this.isFriendly(warship.owner, ship.owner)) continue;
+        const cell = this.currentTradeShipCell(ship);
+        candidates.push({ type: "trade", id: ship.id, cell, distance: haversineKm(warship.cell, cell, this.world) });
       }
-      warship.lastFireTick = this.tick;
+      for (const fleet of this.navalExpeditions) {
+        if (!fleet.active || fleet.resolved || this.isFriendly(warship.owner, fleet.owner)) continue;
+        const cell = this.currentFleetCell(fleet);
+        candidates.push({ type: "transport", id: fleet.id, cell, distance: haversineKm(warship.cell, cell, this.world) });
+      }
+      for (const ship of this.warships) {
+        if (!ship.active || ship.id === warship.id || this.isFriendly(warship.owner, ship.owner)) continue;
+        const cell = this.currentWarshipCell(ship);
+        candidates.push({ type: "warship", id: ship.id, cell, distance: haversineKm(warship.cell, cell, this.world) });
+      }
+      const target = candidates
+        .filter((candidate) => candidate.distance <= WARSHIP_PURSUIT_RANGE_KM)
+        .sort((a, b) => a.distance - b.distance || a.id - b.id)[0];
+      if (target) this.setWarshipCourse(warship, target.cell, "engaging", target.type, target.id);
     }
   }
 
@@ -1644,28 +1962,62 @@ export class RoomSimulation {
     }
   }
 
+  missileTrajectoryCell(missile: Missile, tick: number): number {
+    const source = cellToLonLat(missile.sourceCell, this.world);
+    const target = cellToLonLat(missile.targetCell, this.world);
+    const toVector = ({ lon, lat }: { lon: number; lat: number }): [number, number, number] => {
+      const lambda = lon * Math.PI / 180;
+      const phi = lat * Math.PI / 180;
+      return [Math.cos(phi) * Math.cos(lambda), Math.sin(phi), Math.cos(phi) * Math.sin(lambda)];
+    };
+    const a = toVector(source);
+    const b = toVector(target);
+    const amount = Math.max(0, Math.min(1, (tick - missile.launchTick) / Math.max(1, missile.impactTick - missile.launchTick)));
+    const dot = Math.max(-0.9999, Math.min(0.9999, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
+    const omega = Math.acos(dot);
+    const sinOmega = Math.sin(omega);
+    const left = sinOmega < 0.001 ? 1 - amount : Math.sin((1 - amount) * omega) / sinOmega;
+    const right = sinOmega < 0.001 ? amount : Math.sin(amount * omega) / sinOmega;
+    const x = a[0] * left + b[0] * right;
+    const y = a[1] * left + b[1] * right;
+    const z = a[2] * left + b[2] * right;
+    const length = Math.hypot(x, y, z) || 1;
+    const lon = Math.atan2(z / length, x / length) * 180 / Math.PI;
+    const lat = Math.asin(Math.max(-1, Math.min(1, y / length))) * 180 / Math.PI;
+    return lonLatToCell(lon, lat, this.world);
+  }
+
   private trySamIntercept(missile: Missile): void {
     if (this.missiles.some((item) => item.kind === "interceptor" && item.targetMissile === missile.id && !item.resolved)) return;
     const targetOwner = this.owner[missile.targetCell];
     const targetNation = this.nation(targetOwner);
     const sams = this.buildings
       .filter((building) => building.type === "sam" && building.state === "completed" && building.cooldownUntil <= this.tick)
-      .filter((building) => building.owner !== missile.owner && (building.owner === targetOwner || targetNation?.allies.includes(building.owner)))
-      .filter((building) => {
-        const baseRange = this.nation(building.owner)?.era === "Space" ? 1200 : 900;
-        return haversineKm(building.cell, missile.targetCell, this.world) <= baseRange * (1 + Math.max(0, building.level - 1) * 0.02);
-      });
-    if (!sams.length) return;
-    const sam = sams.sort((a, b) => haversineKm(a.cell, missile.targetCell, this.world) - haversineKm(b.cell, missile.targetCell, this.world))[0];
-    const remaining = missile.impactTick - this.tick;
-    if (remaining < 8) return;
+      .filter((building) => building.owner !== missile.owner && (building.owner === targetOwner || targetNation?.allies.includes(building.owner)));
+    const firstPossibleTick = this.tick + 5;
+    const finalPossibleTick = missile.kind === "mirv" && missile.splitTick > 0
+      ? Math.min(missile.impactTick, missile.splitTick)
+      : missile.impactTick;
+    const opportunities = sams.flatMap((sam) => {
+      const baseRange = this.nation(sam.owner)?.era === "Space" ? 1200 : 900;
+      const range = baseRange * (1 + Math.max(0, sam.level - 1) * 0.02);
+      for (let contactTick = firstPossibleTick; contactTick <= finalPossibleTick; contactTick += 1) {
+        const contactCell = this.missileTrajectoryCell(missile, contactTick);
+        const distance = haversineKm(sam.cell, contactCell, this.world);
+        if (distance <= range) return [{ sam, contactTick, contactCell, distance }];
+      }
+      return [];
+    });
+    if (!opportunities.length) return;
+    opportunities.sort((a, b) => a.contactTick - b.contactTick || a.distance - b.distance || a.sam.id - b.sam.id);
+    const { sam, contactTick, contactCell } = opportunities[0];
     const advanced = this.nation(sam.owner)?.era === "Space";
     const cooldown = (advanced ? 5.5 : 8) * Math.max(0.16, 1 - Math.max(0, sam.level - 1) * 0.0085);
     sam.cooldownUntil = this.tick + Math.round(cooldown * TICKS_PER_SECOND);
     this.missiles.push({
       id: this.nextMissileId++, kind: "interceptor", owner: sam.owner, sourceBuilding: sam.id,
-      sourceCell: sam.cell, targetCell: missile.targetCell, launchTick: this.tick,
-      impactTick: this.tick + Math.max(5, Math.round(remaining * 0.48)), splitTick: 0,
+      sourceCell: sam.cell, targetCell: contactCell, launchTick: this.tick,
+      impactTick: contactTick, splitTick: 0,
       intercepted: false, resolved: false, targetMissile: missile.id,
     });
     this.addEvent("info", `${this.nation(sam.owner)?.name} launched a SAM interceptor.`);
@@ -1775,13 +2127,15 @@ export class RoomSimulation {
     }
   }
 
-  private applyDiplomacy(ownerId: number, otherId: number, action: "alliance" | "trade" | "break"): boolean {
+  private applyDiplomacy(ownerId: number, otherId: number, action: "alliance" | "trade" | "betray" | "stop_trade" | "break"): boolean {
     const a = this.nation(ownerId);
     const b = this.nation(otherId);
     if (!a || !b || !b.alive || a.id === b.id || b.kind === "tribe") return false;
     if (action === "alliance") {
       if (!a.allies.includes(b.id)) a.allies.push(b.id);
       if (!b.allies.includes(a.id)) b.allies.push(a.id);
+      if (!a.tradePartners.includes(b.id)) a.tradePartners.push(b.id);
+      if (!b.tradePartners.includes(a.id)) b.tradePartners.push(a.id);
       this.ceaseHostilities(a.id, b.id);
       this.addEvent("good", `${a.name} and ${b.name} formed an alliance.`);
       if (ownerId !== this.playerId && otherId === this.playerId) {
@@ -1791,7 +2145,20 @@ export class RoomSimulation {
       if (!a.tradePartners.includes(b.id)) a.tradePartners.push(b.id);
       if (!b.tradePartners.includes(a.id)) b.tradePartners.push(a.id);
       this.addEvent("good", `${a.name} and ${b.name} opened trade.`);
+    } else if (action === "betray") {
+      a.allies = a.allies.filter((id) => id !== b.id);
+      b.allies = b.allies.filter((id) => id !== a.id);
+      this.addEvent("warn", `${a.name} betrayed its alliance with ${b.name}. Trade remains open until separately stopped.`);
+    } else if (action === "stop_trade") {
+      if (a.allies.includes(b.id)) return this.fail("Allied nations must betray the alliance before stopping trade.");
+      a.tradePartners = a.tradePartners.filter((id) => id !== b.id);
+      b.tradePartners = b.tradePartners.filter((id) => id !== a.id);
+      for (const ship of this.tradeShips) {
+        if ((ship.owner === a.id && ship.partner === b.id) || (ship.owner === b.id && ship.partner === a.id)) ship.active = false;
+      }
+      this.addEvent("warn", `${a.name} stopped trading with ${b.name}.`);
     } else {
+      // Compatibility for older replay commands and saves.
       a.allies = a.allies.filter((id) => id !== b.id);
       b.allies = b.allies.filter((id) => id !== a.id);
       a.tradePartners = a.tradePartners.filter((id) => id !== b.id);
@@ -1799,6 +2166,12 @@ export class RoomSimulation {
       this.addEvent("warn", `${a.name} ended its agreements with ${b.name}.`);
     }
     return true;
+  }
+
+  touchingNations(ownerId: number): number[] {
+    return this.adjacentOwners(ownerId)
+      .filter((id) => id > 0 && id !== ownerId && this.nation(id)?.kind !== "tribe")
+      .sort((a, b) => a - b);
   }
 
   private ceaseHostilities(aId: number, bId: number): void {
@@ -1961,7 +2334,9 @@ export class RoomSimulation {
     this.attackVisitMarks[firstOwned] = this.attackVisitToken;
     for (let head = 0; head < queue.length && head < 16384; head += 1) {
       const cell = queue[head];
-      if (!occupied.has(cell)) {
+      const spaced = !this.buildings.some((building) => building.integrity > 0
+        && wrappedDistanceSquared(building.cell, cell, this.world) < MIN_BUILDING_SPACING_CELLS * MIN_BUILDING_SPACING_CELLS);
+      if (!occupied.has(cell) && spaced) {
         const coastal = neighbors(cell, this.world).some((next) => this.world.terrain[next] === TerrainKind.Ocean);
         if (BUILDINGS[type].coastal ? coastal : true) {
           candidates.push(cell);
@@ -2074,6 +2449,7 @@ export class RoomSimulation {
     for (const nation of this.nations) {
       if (!nation.alive || nation.kind === "tribe") continue;
       if (nation.land / playable >= 0.7) {
+        for (const attack of this.attacks) if (attack.active) this.finishAttack(attack);
         this.winner = nation.id;
         this.mode = nation.id === this.playerId ? "victory" : "defeat";
         this.addEvent("good", `${nation.name} controls 70% of Earth and won the match.`);
@@ -2171,6 +2547,8 @@ export class RoomSimulation {
       mix(Math.round(nation.money * 10)); mix(Math.round(nation.research * 10));
       mix(Math.round(nation.totalResearch * 10));
       mix(ERA_ORDER.indexOf(nation.era)); mix(nation.alive ? 1 : 0);
+      for (const ally of nation.allies.slice().sort((a, b) => a - b)) mix(ally * 17);
+      for (const partner of nation.tradePartners.slice().sort((a, b) => a - b)) mix(partner * 31);
     }
     for (const building of this.buildings) {
       mix(building.id); mix(building.owner); mix(building.cell); mix(building.progress);
@@ -2189,9 +2567,12 @@ export class RoomSimulation {
     }
     for (const ship of this.tradeShips) {
       mix(ship.id); mix(ship.owner); mix(ship.partner); mix(ship.arrivalTick); mix(ship.active ? 1 : 0);
+      for (const cell of ship.routeCells ?? []) mix(cell);
     }
     for (const ship of this.warships) {
-      mix(ship.id); mix(ship.owner); mix(Math.round(ship.health * 10)); mix(ship.active ? 1 : 0); mix(ship.targetId ?? 0);
+      mix(ship.id); mix(ship.owner); mix(ship.cell); mix(Math.round(ship.health * 10)); mix(ship.active ? 1 : 0); mix(ship.targetId ?? 0);
+      mix(ship.moveStartTick ?? 0); mix(ship.moveArrivalTick ?? 0);
+      for (const cell of ship.routeCells ?? []) mix(cell);
     }
     for (const missile of this.missiles) {
       mix(missile.id); mix(missile.targetCell); mix(missile.launchTick); mix(missile.impactTick); mix(missile.resolved ? 1 : 0);
@@ -2316,6 +2697,7 @@ export class RoomSimulation {
       })));
       this.tradeShips.splice(0, this.tradeShips.length, ...(save.tradeShips ?? []));
       this.warships.splice(0, this.warships.length, ...(save.warships ?? []).map((ship) => ({ ...ship })));
+      this.hydrateLegacyShipRoutes();
       this.missiles.splice(0, this.missiles.length, ...save.missiles.map((missile) => ({ ...missile })));
       this.mode = save.mode;
       this.winner = save.winner;
