@@ -5,6 +5,8 @@ import { TERRAIN_INFO } from "./data";
 import { TerrainKind, type AttackFront, type Building, type BuildingType, type EncirclementStatus, type GameSummary, type Missile, type MissileKind, type Nation, type NavalExpedition, type TradeShip, type Warship, type WorldData } from "./types";
 import { cellToLonLat, lonLatToCell, neighbors } from "./world";
 import type { RoomSimulation } from "./simulation";
+import { buildingModel, shipModel } from "./models";
+import { mutualBattleZones } from "./combat-visuals";
 
 const GLOBE_RADIUS = 3.2;
 const MAX_BUILDING_INSTANCES = 1024;
@@ -130,6 +132,12 @@ export class GlobeRenderer {
   private readonly closeDetailCache = new Map<string, HTMLImageElement>();
   private readonly ownerTexture: THREE.DataTexture;
   private readonly ownerPixels: Uint8Array;
+  private readonly battleTexture: THREE.DataTexture;
+  private readonly battlePixels: Uint8Array;
+  private battleCells = new Set<number>();
+  private lastBattleSignature = "";
+  private mutualBattleCount = 0;
+  private mutualFrontIds = new Set<number>();
   private readonly ownerTextureWidth: number;
   private readonly ownerTextureHeight: number;
   private readonly buildingGroup = new THREE.Group();
@@ -283,6 +291,14 @@ export class GlobeRenderer {
     this.ownerTexture.wrapS = THREE.RepeatWrapping;
     this.ownerTexture.minFilter = THREE.LinearFilter;
     this.ownerTexture.magFilter = THREE.LinearFilter;
+    this.battlePixels = new Uint8Array(world.width * world.height * 4);
+    this.battleTexture = new THREE.DataTexture(this.battlePixels, world.width, world.height, THREE.RGBAFormat);
+    this.battleTexture.colorSpace = THREE.SRGBColorSpace;
+    this.battleTexture.flipY = true;
+    this.battleTexture.wrapS = THREE.RepeatWrapping;
+    this.battleTexture.minFilter = THREE.LinearFilter;
+    this.battleTexture.magFilter = THREE.LinearFilter;
+    this.battleTexture.needsUpdate = true;
 
     const material = new THREE.ShaderMaterial({
       // The globe is a cartographic game surface, not a day/night model.
@@ -303,6 +319,7 @@ export class GlobeRenderer {
         closeDetailCenter: { value: new THREE.Vector2(0.5, 0.5) },
         closeDetailSpan: { value: new THREE.Vector2(CLOSE_DETAIL_DEGREES / 360, CLOSE_DETAIL_DEGREES / 180) },
         ownerMap: { value: this.ownerTexture },
+        battleMap: { value: this.battleTexture },
         time: { value: 0 },
         cameraDistance: { value: this.camera.position.length() },
         showOwnership: { value: 1 },
@@ -333,6 +350,7 @@ export class GlobeRenderer {
         uniform sampler2D detailMap;
         uniform sampler2D closeDetailMap;
         uniform sampler2D ownerMap;
+        uniform sampler2D battleMap;
         uniform float satelliteReady;
         uniform float detailReady;
         uniform float closeDetailReady;
@@ -660,6 +678,18 @@ export class GlobeRenderer {
             color = mix(color, patternedOwner, own.a > 0.60 ? 0.28 : 0.22);
           }
 
+          if (showOwnership > 0.5 && landMask > 0.5 && own.a > 0.02) {
+            vec4 battle = texture2D(battleMap, vUv);
+            if (battle.a > 0.01) {
+              // Interwoven nation colors only at active reciprocal fronts.
+              // Ownership and its boundary remain intact beneath this layer.
+              float weave = 0.5 + 0.5 * sin((vUv.x + vUv.y) * 5100.0 - time * 2.4);
+              vec3 mixedNations = mix(own.rgb, battle.rgb, 0.15 + weave * 0.70);
+              float pulse = 0.66 + 0.07 * sin(time * 3.0);
+              color = mix(color, mixedNations, battle.a * pulse);
+            }
+          }
+
           float edge = 0.0;
           if (showOwnership > 0.5 && terrainMode < 0.5) {
             vec4 left = texture2D(ownerMap, vUv - vec2(ownerTexel.x * 0.7, 0.0));
@@ -702,7 +732,7 @@ export class GlobeRenderer {
     this.createMissileBatches();
     this.createShipBatches();
     this.buildingLevelBands = new THREE.InstancedMesh(
-      new THREE.TorusGeometry(0.038, 0.0045, 4, 12).rotateX(Math.PI / 2),
+      new THREE.TorusGeometry(0.013, 0.001, 4, 12).rotateX(Math.PI / 2),
       new THREE.MeshBasicMaterial({ color: 0xffd56a, transparent: true, opacity: 0.92 }),
       MAX_BUILDING_INSTANCES,
     );
@@ -776,50 +806,18 @@ export class GlobeRenderer {
   }
 
   private createBuildingBatches(): void {
-    const torus = (radius: number, tube: number): THREE.BufferGeometry => {
-      const geometry = new THREE.TorusGeometry(radius, tube, 5, 10);
-      geometry.rotateX(Math.PI / 2);
-      return geometry;
-    };
-    const geometries: Record<BuildingShape, THREE.BufferGeometry> = {
-      capital: new THREE.CylinderGeometry(0.019, 0.037, 0.064, 8),
-      city: new THREE.CylinderGeometry(0.025, 0.031, 0.049, 6),
-      fortress: new THREE.DodecahedronGeometry(0.031, 0),
-      port: torus(0.025, 0.009),
-      university: new THREE.ConeGeometry(0.029, 0.052, 4),
-      market: new THREE.IcosahedronGeometry(0.031, 0),
-      silo: new THREE.ConeGeometry(0.016, 0.068, 8),
-      sam: new THREE.CylinderGeometry(0.009, 0.024, 0.043, 8),
-      archive: new THREE.BoxGeometry(0.052, 0.039, 0.027),
-      exchange: torus(0.031, 0.01),
-      command: new THREE.OctahedronGeometry(0.039),
-      gardens: new THREE.SphereGeometry(0.034, 8, 6),
-      mars: new THREE.CapsuleGeometry(0.021, 0.047, 4, 8),
-    };
-    const colors: Record<BuildingShape, number> = {
-      capital: 0xffd56a,
-      city: 0xe9eef2,
-      fortress: 0x9fa9ac,
-      port: 0x5fc8db,
-      university: 0xa8c7ff,
-      market: 0xf0c878,
-      silo: 0xe86c4c,
-      sam: 0x73d5bf,
-      archive: 0xe4b65e,
-      exchange: 0xf6ca58,
-      command: 0xff9c69,
-      gardens: 0x79db8e,
-      mars: 0xef7d5f,
-    };
-    for (const shape of Object.keys(geometries) as BuildingShape[]) {
+    const shapes: BuildingShape[] = ["capital", "city", "fortress", "port", "university", "market", "silo", "sam", "archive", "exchange", "command", "gardens", "mars"];
+    for (const shape of shapes) {
+      const geometry = buildingModel(shape);
       for (const style of ["complete", "progress", "damaged"] as BuildingStyle[]) {
         const material = new THREE.MeshBasicMaterial({
-          color: style === "damaged" ? 0x5b5e63 : colors[shape],
+          color: style === "damaged" ? 0x66615b : 0xffffff,
+          vertexColors: true,
           transparent: style === "progress",
           opacity: style === "progress" ? 0.68 : 1,
           wireframe: style === "progress",
         });
-        const mesh = new THREE.InstancedMesh(geometries[shape], material, MAX_BUILDING_INSTANCES);
+        const mesh = new THREE.InstancedMesh(geometry, material, MAX_BUILDING_INSTANCES);
         mesh.name = `building-${shape}-${style}`;
         mesh.count = 0;
         mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -849,17 +847,10 @@ export class GlobeRenderer {
   }
 
   private createShipBatches(): void {
-    const capsuleHull = (radius: number, length: number): THREE.BufferGeometry => {
-      const geometry = new THREE.CapsuleGeometry(radius, length, 3, 6);
-      geometry.rotateX(Math.PI / 2);
-      return geometry;
-    };
-    const warshipHull = new THREE.CapsuleGeometry(0.022, 0.078, 3, 5);
-    warshipHull.rotateX(Math.PI / 2);
     const definitions: Array<["fleet" | "trade" | "warship" | "pulse", THREE.BufferGeometry, THREE.Material]> = [
-      ["fleet", capsuleHull(0.017, 0.058), new THREE.MeshBasicMaterial({ color: 0xc6edf0 })],
-      ["trade", capsuleHull(0.012, 0.041), new THREE.MeshBasicMaterial({ color: 0xd2b879 })],
-      ["warship", warshipHull, new THREE.MeshBasicMaterial({ color: 0x9ec9d5 })],
+      ["fleet", shipModel("fleet"), new THREE.MeshBasicMaterial({ vertexColors: true })],
+      ["trade", shipModel("trade"), new THREE.MeshBasicMaterial({ vertexColors: true })],
+      ["warship", shipModel("warship"), new THREE.MeshBasicMaterial({ vertexColors: true })],
       ["pulse", new THREE.SphereGeometry(0.016, 5, 5), new THREE.MeshBasicMaterial({ color: 0xffb45a })],
     ];
     for (const [key, geometry, material] of definitions) {
@@ -877,6 +868,28 @@ export class GlobeRenderer {
     this.transformScale.setScalar(scale);
     this.transformMatrix.compose(position, this.transformQuaternion, this.transformScale);
     mesh.setMatrixAt(index, this.transformMatrix);
+  }
+
+  private setShipTransform(mesh: THREE.InstancedMesh, index: number, position: THREE.Vector3, heading: THREE.Vector3, scale: number): void {
+    if (index >= mesh.instanceMatrix.count) return;
+    const normal = position.clone().normalize();
+    const forward = heading.clone().addScaledVector(normal, -heading.dot(normal));
+    if (forward.lengthSq() < 1e-10) forward.set(0, 1, 0).addScaledVector(normal, -normal.y);
+    if (forward.lengthSq() < 1e-10) forward.set(1, 0, 0);
+    forward.normalize();
+    const right = new THREE.Vector3().crossVectors(normal, forward).normalize();
+    this.transformMatrix.makeBasis(right, normal, forward);
+    this.transformMatrix.scale(this.transformScale.setScalar(scale));
+    this.transformMatrix.setPosition(position);
+    mesh.setMatrixAt(index, this.transformMatrix);
+  }
+
+  private routeHeading(route: number[] | undefined, progress: number, source: number, target: number): THREE.Vector3 {
+    const point = (t: number): THREE.Vector3 => route?.length
+      ? routePathPosition(route, t, this.world, 1)
+      : routePosition(source, target, t, this.world, 1);
+    const step = 0.25 / Math.max(1, (route?.length ?? 2) - 1);
+    return point(Math.min(1, progress + step)).sub(point(Math.max(0, progress - step)));
   }
 
   private cellAtPointer(clientX: number, clientY: number): number {
@@ -912,13 +925,11 @@ export class GlobeRenderer {
         0,
         1,
       );
-      return routePathPosition(warship.routeCells, progress, this.world, GLOBE_RADIUS + 0.052);
+      return routePathPosition(warship.routeCells, progress, this.world, GLOBE_RADIUS + 0.018);
     }
-    const base = surfaceVector(warship.cell, this.world, GLOBE_RADIUS + 0.052);
-    const normal = base.clone().normalize();
-    const tangent = new THREE.Vector3(-normal.z, 0, normal.x).normalize();
-    const patrolOffset = Math.sin(this.simulation.tick * 0.035 + warship.id) * 0.065;
-    return base.add(tangent.multiplyScalar(patrolOffset)).normalize().multiplyScalar(GLOBE_RADIUS + 0.052);
+    // Idle vessels stay in their actual water cell. The old sideways patrol
+    // animation could shift a ship hundreds of km onto the neighboring land.
+    return surfaceVector(warship.cell, this.world, GLOBE_RADIUS + 0.018);
   }
 
   private warshipAtPointer(clientX: number, clientY: number): number {
@@ -1135,6 +1146,40 @@ export class GlobeRenderer {
     this.ownershipTextureUploads += 1;
   }
 
+  private updateMutualBattles(attacks: AttackFront[], nations: Nation[]): void {
+    const signature = attacks.filter((front) => front.active && !front.retreating && front.troops > 0)
+      .map((front) => `${front.id}:${front.attacker}:${front.defender}:${front.frontCell}`).join("|") + `:${this.simulation.mapRevision}`;
+    if (signature === this.lastBattleSignature) return;
+    this.lastBattleSignature = signature;
+    const zones = mutualBattleZones(attacks, this.simulation.owner, this.world);
+    this.mutualFrontIds = new Set(zones.flatMap((zone) => zone.fronts));
+    if (!zones.length && !this.battleCells.size) return;
+    for (const cell of this.battleCells) this.battlePixels.fill(0, cell * 4, cell * 4 + 4);
+    this.battleCells.clear();
+    this.mutualBattleCount = zones.length;
+    const colors = new Map(nations.map((nation) => [nation.id, encodedColor(new THREE.Color(nation.color), 1)]));
+    for (const zone of zones) for (const cell of zone.cells) {
+      const opponent = zone.nations.find((nation) => nation !== this.simulation.owner[cell])!;
+      const color = colors.get(opponent);
+      if (!color || this.simulation.falloutUntil[cell] > this.simulation.tick) continue;
+      this.battlePixels.set(color, cell * 4);
+      this.battleCells.add(cell);
+    }
+    this.battleTexture.needsUpdate = true;
+  }
+
+  private terrainRadius(cell: number): number {
+    // Match the displacement shader instead of burying mountain buildings or
+    // suspending lowland buildings at one fixed altitude.
+    const { width, height, data } = this.terrainTexture.image;
+    const x = (cell % this.world.width + 0.5) * width / this.world.width - 0.5;
+    const y = (Math.floor(cell / this.world.width) + 0.5) * height / this.world.height - 0.5;
+    const sample = (sx: number, sy: number): number => Number(data[(Math.max(0, Math.min(height - 1, sy)) * width + (sx + width) % width) * 4 + 3]) / 255;
+    const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+    const heightValue = THREE.MathUtils.lerp(THREE.MathUtils.lerp(sample(ix, iy), sample(ix + 1, iy), fx), THREE.MathUtils.lerp(sample(ix, iy + 1), sample(ix + 1, iy + 1), fx), fy);
+    return GLOBE_RADIUS * (1 + Math.pow(heightValue, 1.42) * 0.028);
+  }
+
   private writeOwnerCell(cell: number, color: readonly [number, number, number, number]): void {
     const sourceX = cell % this.world.width;
     const sourceY = Math.floor(cell / this.world.width);
@@ -1152,7 +1197,7 @@ export class GlobeRenderer {
   }
 
   private updateBuildings(buildings: Building[]): void {
-    const signature = buildings.map((building) => `${building.id}:${building.owner}:${building.state}:${building.level}:${Math.floor(building.progress / 10)}:${building.integrity}`).join("|");
+    const signature = buildings.map((building) => `${building.id}:${building.type}:${building.cell}:${building.owner}:${this.simulation.nations[building.owner - 1]?.era}:${building.state}:${building.level}:${Math.floor(building.progress / 10)}:${building.buildTicks}:${building.integrity}`).join("|");
     if (signature === this.lastStructureSignature) return;
     this.lastStructureSignature = signature;
     const counts = new Map<string, number>();
@@ -1175,13 +1220,14 @@ export class GlobeRenderer {
       if (index >= MAX_BUILDING_INSTANCES) continue;
       const normal = surfaceVector(building.cell, this.world, 1).normalize();
       const progress = building.state === "constructing" || building.state === "repairing" || building.state === "upgrading" ? Math.max(0.08, building.progress / Math.max(1, building.buildTicks)) : 1;
-      this.transformPosition.copy(normal).multiplyScalar(GLOBE_RADIUS + 0.027);
+      const baseRadius = this.terrainRadius(building.cell) + 0.003;
+      this.transformPosition.copy(normal).multiplyScalar(baseRadius);
       const levelScale = 1 + Math.min(0.65, Math.max(0, building.level - 1) * 0.015);
       const scale = (0.35 + progress * 0.65) * levelScale * 0.72;
       this.setInstanceTransform(batch, index, this.transformPosition, normal, scale);
       counts.set(key, index + 1);
       if (building.level > 1 && levelBandCount < MAX_BUILDING_INSTANCES) {
-        this.transformPosition.copy(normal).multiplyScalar(GLOBE_RADIUS + 0.066 + Math.min(0.018, Math.log10(building.level) * 0.008));
+        this.transformPosition.copy(normal).multiplyScalar(baseRadius + 0.012 + Math.min(0.01, Math.log10(building.level) * 0.004));
         this.setInstanceTransform(this.buildingLevelBands, levelBandCount, this.transformPosition, normal, 0.78 + Math.min(0.7, Math.log2(building.level) * 0.12));
         levelBandCount += 1;
       }
@@ -1342,12 +1388,16 @@ export class GlobeRenderer {
         }
       }
       const fleetBatch = this.shipBatches.get("fleet")!;
-      for (let vessel = -1; vessel <= 1; vessel += 1) {
+      // One persistent landing craft represents each committed expedition.
+      // The former three overlapping hulls hid the transport on short routes.
+      for (let vessel = 0; vessel < 1; vessel += 1) {
         const vesselProgress = THREE.MathUtils.clamp(progress + vessel * 0.025, 0, 1);
-        const position = positionOnRoute(vesselProgress, GLOBE_RADIUS + (expedition.routeKind === "river" ? 0.027 : 0.038));
+        const position = positionOnRoute(vesselProgress, GLOBE_RADIUS + 0.018);
         this.surfaceNormal.copy(position).normalize();
         const riverScale = expedition.routeKind === "river" ? 0.7 : 1;
-        this.setInstanceTransform(fleetBatch, counts.fleet, position, this.surfaceNormal, (vessel === 0 ? 1.08 : 0.9) * riverScale);
+        const heading = this.routeHeading(expedition.routeCells, vesselProgress, expedition.sourceCell, expedition.targetCell);
+        if (expedition.retreating) heading.negate();
+        this.setShipTransform(fleetBatch, counts.fleet, position, heading, (vessel === 0 ? 1.08 : 0.9) * riverScale);
         counts.fleet += 1;
       }
     }
@@ -1355,10 +1405,10 @@ export class GlobeRenderer {
     for (const trade of tradeShips) {
       const progress = THREE.MathUtils.clamp((this.simulation.tick - trade.launchTick) / Math.max(1, trade.arrivalTick - trade.launchTick), 0, 1);
       const position = trade.routeCells?.length
-        ? routePathPosition(trade.routeCells, progress, this.world, GLOBE_RADIUS + 0.031)
-        : routePosition(trade.sourceCell, trade.targetCell, progress, this.world, GLOBE_RADIUS + 0.031);
+        ? routePathPosition(trade.routeCells, progress, this.world, GLOBE_RADIUS + 0.018)
+        : routePosition(trade.sourceCell, trade.targetCell, progress, this.world, GLOBE_RADIUS + 0.018);
       this.surfaceNormal.copy(position).normalize();
-      this.setInstanceTransform(tradeBatch, counts.trade, position, this.surfaceNormal, 1);
+      this.setShipTransform(tradeBatch, counts.trade, position, this.routeHeading(trade.routeCells, progress, trade.sourceCell, trade.targetCell), 1);
       counts.trade += 1;
     }
     const warshipBatch = this.shipBatches.get("warship")!;
@@ -1367,7 +1417,8 @@ export class GlobeRenderer {
       if (!warship.active) continue;
       const position = this.currentWarshipPosition(warship);
       this.surfaceNormal.copy(position).normalize();
-      this.setInstanceTransform(warshipBatch, counts.warship, position, this.surfaceNormal, warship.state === "repairing" ? 1.02 : 1.28);
+      const progress = THREE.MathUtils.clamp((this.simulation.tick - (warship.moveStartTick ?? 0)) / Math.max(1, (warship.moveArrivalTick ?? 1) - (warship.moveStartTick ?? 0)), 0, 1);
+      this.setShipTransform(warshipBatch, counts.warship, position, this.routeHeading(warship.routeCells, progress, warship.sourceCell ?? warship.cell, warship.targetCell ?? warship.cell), 1);
       counts.warship += 1;
       if (warship.state === "engaging") {
         this.transformPosition.copy(position).multiplyScalar(1.004);
@@ -1409,7 +1460,17 @@ export class GlobeRenderer {
           this.labels.set(nation.id, label);
         }
         const allied = this.simulation.nations[this.simulation.playerId - 1]?.allies.includes(nation.id);
-        label.innerHTML = `<span class="label-flag-backdrop">${nation.emblem}</span><span>${nation.name}</span>${allied ? `<span class="alliance-heart" title="Allied nation">♥</span>` : ""}`;
+        const flag = document.createElement("span");
+        flag.className = "label-flag-backdrop";
+        flag.textContent = nation.emblem;
+        const name = document.createElement("span");
+        name.textContent = nation.name;
+        label.replaceChildren(flag, name);
+        if (allied) {
+          const heart = document.createElement("span");
+          heart.className = "alliance-heart"; heart.title = "Allied nation"; heart.textContent = "♥";
+          label.appendChild(heart);
+        }
         label.style.setProperty("--nation-color", nation.color);
       }
       const visibleIds = new Set(visibleNations.map(({ nation }) => nation.id));
@@ -1440,12 +1501,13 @@ export class GlobeRenderer {
         this.attackLabels.set(attack.id, label);
       }
       const incoming = attack.defender === this.simulation.playerId;
+      const mutual = this.mutualFrontIds.has(attack.id);
       label.classList.toggle("incoming", incoming);
       const attacker = nations[attack.attacker - 1];
       label.dataset.attackId = String(attack.id);
       label.dataset.cell = String(attack.frontCell);
-      label.textContent = `${incoming ? "▼" : "▲"} ${Math.max(0, Math.round(attack.troops)).toLocaleString()}${(attack.defendingTroops ?? 0) > 0 ? ` · ◇ ${Math.round(attack.defendingTroops ?? 0).toLocaleString()}` : ""}`;
-      label.title = incoming ? `Select ${attacker?.name ?? "nation"} attack to defend` : `${attacker?.name ?? "Nation"} committed population`;
+      label.textContent = `${mutual ? "⇄ " : ""}${incoming ? "▼" : "▲"} ${Math.max(0, Math.round(attack.troops)).toLocaleString()}${(attack.defendingTroops ?? 0) > 0 ? ` · ◇ ${Math.round(attack.defendingTroops ?? 0).toLocaleString()}` : ""}`;
+      label.title = (mutual ? "Mutual battle · both nation colors interwoven at the border. " : "") + (incoming ? `Select ${attacker?.name ?? "nation"} attack to defend` : `${attacker?.name ?? "Nation"} committed population`);
       const point = this.screenPositionForCell(attack.frontCell);
       label.style.transform = `translate(-50%, -50%) translate(${point.x}px, ${point.y}px)`;
       label.style.display = point.visible ? "block" : "none";
@@ -1551,6 +1613,7 @@ export class GlobeRenderer {
     globeUniforms.time.value = timeSeconds;
     globeUniforms.cameraDistance.value = this.camera.position.length();
     this.updateSpawnMarker(summary.mode === "spawn" ? this.simulation.reservedCell : -1, timeSeconds);
+    this.updateMutualBattles(summary.attacks, summary.nations);
     if (this.lastEntityTick !== summary.tick) {
       this.lastEntityTick = summary.tick;
       this.updateBuildings(summary.buildings);
@@ -1565,7 +1628,7 @@ export class GlobeRenderer {
     this.renderer.render(this.scene, this.camera);
   }
 
-  performanceProfile(): { pixelRatio: number; ownershipTextureUploads: number; ownershipTexture: string; terrainModeTexture: string; satelliteTexture: string; highDetailTexture: string; streamedCloseDetail: string; streamedCloseTiles: number; streamedCloseState: "idle" | "loading" | "ready" | "fallback"; globeSegments: string; earthTexture: string; packedElevation: boolean; performanceMode: boolean; targetFps: number; drawCalls: number; geometries: number; shadowMapsEnabled: boolean; viewDependentSurfaceLighting: boolean; atmosphereShell: boolean } {
+  performanceProfile() {
     return {
       pixelRatio: this.renderer.getPixelRatio(),
       ownershipTextureUploads: this.ownershipTextureUploads,
@@ -1589,6 +1652,9 @@ export class GlobeRenderer {
       shadowMapsEnabled: this.renderer.shadowMap.enabled,
       viewDependentSurfaceLighting: false,
       atmosphereShell: false,
+      modelStyle: "original vertex-colored architecture and route-aligned naval models",
+      mutualBattleZones: this.mutualBattleCount,
+      mutualBattleCells: this.battleCells.size,
     };
   }
 
@@ -1642,7 +1708,7 @@ export class GlobeRenderer {
   }
 
   screenPositionForCell(cell: number): { x: number; y: number; visible: boolean } {
-    const position = surfaceVector(cell, this.world, GLOBE_RADIUS + 0.05);
+    const position = surfaceVector(cell, this.world, this.terrainRadius(cell) + 0.02);
     const facing = position.clone().normalize().dot(this.camera.position.clone().normalize());
     const projected = position.project(this.camera);
     return {

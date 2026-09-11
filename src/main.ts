@@ -2,6 +2,7 @@ import "./style.css";
 import { TERRAIN_INFO } from "./game/data";
 import { GlobeRenderer } from "./game/renderer";
 import { RoomSimulation } from "./game/simulation";
+import { mutualBattleZones } from "./game/combat-visuals";
 import { GameUI } from "./game/ui";
 import { FriendRoomClient } from "./game/friends";
 import { MAJOR_LAKES, createWorld, cellToLonLat, isPlayableLand, neighbors, riverNameAt } from "./game/world";
@@ -183,8 +184,9 @@ window.render_game_to_text = (): string => {
     },
     combatRules: {
       conventionalDefenderPopulationLoss: false,
-      neutralCaptureIntervalTicks: 7,
-      populationScaledCapturePace: "3-16 ticks per capture resolution based on attacker-to-defender total population; evenly matched nations use the neutral pace",
+      neutralCaptureIntervalTicks: 20,
+      maximumCellsPerAdvance: 1,
+      populationScaledCapturePace: "10-50 ticks per cell based on total population including mobilized troops; neutral/equal-strength fronts take 20 ticks",
       desertAttackerLoss: "1.5x",
       mountainAttackerLoss: "2.5x",
       alliedTargetsRequireAllianceBreak: true,
@@ -240,6 +242,7 @@ window.render_game_to_text = (): string => {
     selectedNation: summary.nations.find((nation) => nation.id === summary.selectedNation)?.name ?? null,
     buildings: summary.buildings.filter((building) => building.owner === summary.playerId || building.cell === summary.selectedCell).map((building) => ({ id: building.id, type: building.type, state: building.state, level: building.level, queuedUpgrades: building.queuedUpgrades ?? 0, cell: building.cell, progress: Math.round((building.progress / Math.max(1, building.buildTicks)) * 100) })),
     attackFronts: summary.attacks.map((attack) => ({ id: attack.id, attacker: attack.attacker, defender: attack.defender, targetCell: attack.targetCell, frontCell: attack.frontCell, commitment: attack.commitment, initialPopulation: attack.initialTroops, committedPopulation: Math.round(attack.troops), defendingPopulation: Math.round(attack.defendingTroops ?? 0), captureIntervalTicks: simulation.attackCaptureIntervalTicks(attack.attacker, attack.defender), terrainDefenseNeutralized: Boolean(attack.countered), capturedCells: attack.capturedCells, retreating: attack.retreating, continuousCampaign: Boolean(attack.sweep) })),
+    mutualBattles: mutualBattleZones(summary.attacks, simulation.owner, world).map((zone) => ({ ...zone, names: zone.nations.map((id) => summary.nations.find((nation) => nation.id === id)?.name), shaderVisible: globe.isOwnershipVisible() })),
     encirclements: summary.encirclements.map((status) => ({ owner: status.owner, surrounder: status.surrounder, state: status.state, secondsToActive: Math.max(0, (status.activationTick - summary.tick) / TICKS_PER_SECOND), defenseMultiplier: status.defenseMultiplier, suppliedByPort: status.suppliedByPort })),
     projectiles: summary.missiles.map((missile) => ({ id: missile.id, kind: missile.kind, owner: missile.owner, targetCell: missile.targetCell, trajectoryCell: simulation.missileTrajectoryCell(missile, Math.min(summary.tick, missile.impactTick)), secondsToImpact: Math.max(0, (missile.impactTick - summary.tick) / TICKS_PER_SECOND) })),
     navalExpeditions: summary.navalExpeditions.map((expedition) => ({ id: expedition.id, owner: expedition.owner, sourceCell: expedition.sourceCell, targetCell: expedition.targetCell, committedPopulation: expedition.committedPopulation, routeKind: expedition.routeKind ?? "ocean", riverName: expedition.riverName ?? null, routeCellCount: expedition.routeCells?.length ?? 0, retreating: expedition.retreating, secondsToContact: Math.max(0, ((expedition.retreating ? expedition.retreatArrivalTick : expedition.arrivalTick) - summary.tick) / TICKS_PER_SECOND) })),

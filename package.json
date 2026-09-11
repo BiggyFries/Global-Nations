@@ -14,6 +14,7 @@
     "test:current": "node scripts/current-feature-smoke.mjs",
     "test:fidelity": "node scripts/globe-fidelity-smoke.mjs",
     "test:performance": "node scripts/performance-smoke.mjs",
+    "test:combat-models": "node scripts/combat-model-smoke.mjs",
     "test:public": "node scripts/public-smoke.mjs"
   },
   "dependencies": {

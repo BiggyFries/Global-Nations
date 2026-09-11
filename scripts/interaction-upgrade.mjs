@@ -259,7 +259,8 @@ if (attackState.attackFronts[0].frontCell === attackTarget.cell) throw new Error
 const attackLabel = await page.locator(".attack-troop-label:visible").textContent();
 if (!attackLabel || !attackLabel.match(/\d/)) throw new Error("Committed population label did not appear at the attack front.");
 if (attackState.player.population >= 7600) throw new Error(`Attack population was not reserved from the home population: ${JSON.stringify(attackState.player)}`);
-await page.evaluate(() => window.advanceTime(1200));
+// Allow the deliberately slower 1–5 second population-scaled advance.
+await page.evaluate(() => window.advanceTime(5100));
 const capturedState = await page.evaluate(() => JSON.parse(window.render_game_to_text()));
 if (capturedState.player.landCells <= attackState.player.landCells) throw new Error(`Captured territory did not become player land: ${JSON.stringify({ attackState, capturedState })}`);
 await page.screenshot({ path: shot("click-attack.png") });

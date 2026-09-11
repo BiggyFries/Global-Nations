@@ -122,6 +122,8 @@ export interface AttackFront {
   initialTroops: number;
   troops: number;
   startedTick: number;
+  /** Tick of the last advance; elapsed time stays stable when population ratios change. */
+  lastCaptureTick?: number;
   active: boolean;
   retreating: boolean;
   capturedCells: number;

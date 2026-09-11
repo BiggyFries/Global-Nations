@@ -767,6 +767,7 @@ export class RoomSimulation {
     this.attacks.push({
       id: this.nextAttackId++, attacker: attackerId, defender: defenderId, targetCell, frontCell,
       commitment: fraction, initialTroops: troops, troops, startedTick: this.tick, active: true,
+      lastCaptureTick: this.tick,
       retreating: false, capturedCells: 0, defendingTroops: 0, countered: false,
     });
     if (!silent && attackerId === this.playerId) this.addEvent("warn", defenderId ? `Attack front opened against ${this.nation(defenderId)?.name}.` : "Expansion front opened into neutral land.");
@@ -1271,33 +1272,36 @@ export class RoomSimulation {
     return Math.max(1, nation.population + fronts + fleets);
   }
 
-  attackCaptureIntervalTicks(attackerId: number, defenderId: number): number {
-    // Seven ticks is the common pace for neutral land and evenly matched
-    // nations. Population superiority changes cadence, but never removes the
-    // defender's terrain and structure attrition calculation.
-    if (defenderId <= 0) return 7;
-    const ratio = this.mobilizedPopulation(attackerId) / Math.max(1, this.mobilizedPopulation(defenderId));
-    if (ratio >= 4) return 3;
-    if (ratio >= 2) return 5;
-    if (ratio >= 0.8) return 7;
-    if (ratio >= 0.5) return 10;
-    if (ratio >= 0.25) return 13;
-    return 16;
+  attackCaptureIntervalTicks(attackerId: number, defenderId: number, populations?: ReadonlyMap<number, number>): number {
+    // One cell every two seconds at parity (or on neutral land). Committed
+    // troops still count toward national strength, so launching a front does
+    // not itself erase the attacker's population advantage. Even overwhelming
+    // force takes a full second per cell; a strong defender can delay it to five.
+    if (defenderId <= 0) return 20;
+    const attacker = populations?.get(attackerId) ?? this.mobilizedPopulation(attackerId);
+    const defender = populations?.get(defenderId) ?? this.mobilizedPopulation(defenderId);
+    return Math.max(10, Math.min(50, Math.round(20 * Math.sqrt(Math.max(1, defender) / Math.max(1, attacker)))));
   }
 
   private updateAttacks(): void {
+    if (!this.attacks.some((front) => front.active)) return;
+    // Cache once per tick instead of rescanning every front/fleet per attack.
+    const populations = new Map(this.nations.map((nation) => [nation.id, nation.population]));
+    for (const front of this.attacks) if (front.active) populations.set(front.attacker, (populations.get(front.attacker) ?? 0) + Math.max(0, front.troops));
+    for (const fleet of this.navalExpeditions) if (fleet.active) populations.set(fleet.owner, (populations.get(fleet.owner) ?? 0) + Math.max(0, fleet.committedPopulation));
     for (const attack of this.attacks) {
       if (!attack.active) continue;
-      const captureInterval = this.attackCaptureIntervalTicks(attack.attacker, attack.defender);
-      if ((this.tick - attack.startedTick) % captureInterval !== 0) continue;
       const attacker = this.nation(attack.attacker);
       const defender = this.nation(attack.defender);
       if (!attacker?.alive || (attack.defender > 0 && !defender?.alive)) {
         this.finishAttack(attack);
         continue;
       }
-      const capturesThisTick = Math.max(1, Math.min(2, 1 + Math.floor(Math.sqrt(Math.max(1, attack.troops)) / 150)));
-      for (let capture = 0; capture < capturesThisTick && attack.troops >= 1; capture += 1) {
+      const captureInterval = this.attackCaptureIntervalTicks(attack.attacker, attack.defender, populations);
+      if (this.tick - (attack.lastCaptureTick ?? attack.startedTick) < captureInterval) continue;
+      attack.lastCaptureTick = this.tick;
+      // One resolution per advance, regardless of the committed force size.
+      for (let capture = 0; capture < 1 && attack.troops >= 1; capture += 1) {
         const defendingTroops = attack.defendingTroops ?? 0;
         if (defendingTroops > 0) {
           const clash = Math.min(attack.troops, defendingTroops);
@@ -2558,6 +2562,7 @@ export class RoomSimulation {
       mix(attack.id); mix(attack.attacker); mix(attack.defender); mix(attack.targetCell); mix(attack.frontCell);
       mix(Math.round(attack.troops)); mix(Math.round(attack.defendingTroops ?? 0));
       mix(attack.active ? 1 : 0); mix(attack.countered ? 1 : 0);
+      mix(attack.lastCaptureTick ?? attack.startedTick);
     }
     for (const expedition of this.navalExpeditions) {
       mix(expedition.id); mix(expedition.owner); mix(expedition.sourceCell); mix(expedition.targetCell);
@@ -2689,6 +2694,7 @@ export class RoomSimulation {
         sweep: attack.sweep ?? false,
         defendingTroops: attack.defendingTroops ?? 0,
         countered: attack.countered ?? false,
+        lastCaptureTick: attack.lastCaptureTick ?? save.tick,
       })));
       this.navalExpeditions.splice(0, this.navalExpeditions.length, ...(save.navalExpeditions ?? []).map((fleet) => ({
         ...fleet, retreating: fleet.retreating ?? false, retreatStartTick: fleet.retreatStartTick ?? 0,

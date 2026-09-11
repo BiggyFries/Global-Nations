@@ -42,7 +42,7 @@ const target = await page.evaluate(() => {
   for (const owned of world.landCells) {
     if (simulation.owner[owned] !== simulation.playerId) continue;
     for (const cell of neighbors(owned)) {
-      if (world.terrain[cell] === 0 || simulation.owner[cell] === simulation.playerId) continue;
+      if (world.terrain[cell] === 0 || world.riverMask?.[cell] || simulation.owner[cell] === simulation.playerId) continue;
       const point = globe.screenPositionForCell(cell);
       if (point.visible && point.x > 100 && point.x < 960 && point.y > 100 && point.y < 610) {
         return { cell, point, initialLand: simulation.nations[0].land };
@@ -54,7 +54,7 @@ const target = await page.evaluate(() => {
 
 await page.mouse.click(target.point.x, target.point.y, { button: "right" });
 await page.click('[data-radial-action="attack"]');
-await page.evaluate(() => window.advanceTime(1200));
+await page.evaluate(() => window.advanceTime(5100));
 const state = await page.evaluate((cell) => ({
   game: JSON.parse(window.render_game_to_text()),
   owner: window.__globalNations.simulation.owner[cell],
