@@ -122,8 +122,12 @@ export interface AttackFront {
   initialTroops: number;
   troops: number;
   startedTick: number;
-  /** Tick of the last advance; elapsed time stays stable when population ratios change. */
+  /** Tick of the last captured cell, also used for visual feedback. */
   lastCaptureTick?: number;
+  /** Ordered, local edge frontier. Persisted so saves resume the same wave. */
+  frontierCells?: number[];
+  frontierHead?: number;
+  lastTickFraction?: number;
   active: boolean;
   retreating: boolean;
   capturedCells: number;

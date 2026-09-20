@@ -341,3 +341,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline:2px so
   .setup-screen { padding-left:14px; padding-right:14px; }.setup-main { padding:16px; }
   .topbar { left:6px; right:6px; }.nation-chip { min-width:120px; }.resource { min-width:68px; padding:0 5px; }
 }
+:root .canvas-host[data-order="attack"] canvas,
+:root .canvas-host[data-order="fleet"] canvas,
+:root .canvas-host[data-order="build"] canvas,
+:root .canvas-host[data-order="missile"] canvas { cursor: crosshair; }
+.attack-troop-label.advancing { border-color: #9ad9ff; box-shadow: 0 0 9px #48a8ff55; }
+.attack-troop-label.incoming.advancing { border-color: #ff8c83; box-shadow: 0 0 9px #ff596d66; }

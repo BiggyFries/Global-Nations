@@ -16,7 +16,7 @@ page.on("console", (message) => {
 });
 page.on("pageerror", (error) => errors.push(error.message));
 
-await page.goto("http://127.0.0.1:5173", { waitUntil: "networkidle" });
+await page.goto(process.env.GAME_URL ?? "http://127.0.0.1:5173", { waitUntil: "networkidle" });
 if (await page.locator("#dev-mode").isChecked()) throw new Error("Testing controls must be disabled by default.");
 await page.evaluate(() => { document.querySelector("#dev-mode").checked = true; });
 await page.click("#start-game");
@@ -525,6 +525,7 @@ const riverScenario = await page.evaluate(() => {
 });
 await page.locator("#attack-population").fill("12");
 await page.mouse.click(riverScenario.point.x, riverScenario.point.y, { button: "right" });
+await page.locator('[data-radial-action="fleet"]').click();
 await page.waitForTimeout(250);
 const riverFleet = await page.evaluate((channel) => {
   const { simulation } = window.__globalNations;

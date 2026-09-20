@@ -3,6 +3,7 @@ import { TERRAIN_INFO } from "./game/data";
 import { GlobeRenderer } from "./game/renderer";
 import { RoomSimulation } from "./game/simulation";
 import { mutualBattleZones } from "./game/combat-visuals";
+import { EXPANSION_REFERENCE } from "./game/expansion";
 import { GameUI } from "./game/ui";
 import { FriendRoomClient } from "./game/friends";
 import { MAJOR_LAKES, createWorld, cellToLonLat, isPlayableLand, neighbors, riverNameAt } from "./game/world";
@@ -39,6 +40,8 @@ let cachedSummary: GameSummary | null = null;
 let lastFrame = performance.now();
 let lastRenderMs = -Infinity;
 let accumulator = 0;
+let manualTimeRemainder = 0;
+let lastCommandRevision = -1;
 const RENDER_INTERVAL_MS = 1000 / globe.targetFramesPerSecond();
 const OWNERSHIP_UPLOAD_INTERVAL_MS = globe.performanceProfile().performanceMode ? 320 : 220;
 const STATE_REFRESH_TICKS = 2;
@@ -46,10 +49,15 @@ const STATE_REFRESH_TICKS = 2;
 function refresh(force = false): void {
   const summaryChanged = force
     || !cachedSummary
+    || lastCommandRevision !== simulation.commandRevision
+    || cachedSummary.paused !== simulation.paused
     || simulation.tick - cachedSummary.tick >= STATE_REFRESH_TICKS
     || cachedSummary.selectedCell !== simulation.selectedCell
     || cachedSummary.mode !== simulation.mode;
-  if (summaryChanged) cachedSummary = simulation.summary();
+  if (summaryChanged) {
+    cachedSummary = simulation.summary();
+    lastCommandRevision = simulation.commandRevision;
+  }
   const summary = cachedSummary!;
   const now = performance.now();
   if (textureRevision !== simulation.mapRevision && (textureRevision < 0 || now - lastTextureUploadMs >= OWNERSHIP_UPLOAD_INTERVAL_MS)) {
@@ -65,6 +73,8 @@ function refresh(force = false): void {
 }
 
 function startGame(config?: Partial<GameConfig>): void {
+  manualTimeRemainder = 0;
+  accumulator = 0;
   const complete: GameConfig = {
     seed: config?.seed ?? 42,
     aiCount: config?.aiCount ?? 7,
@@ -120,8 +130,9 @@ globe.onCommand((cell, clientX, clientY) => {
   refresh(true);
 });
 globe.onEntitySelect((kind, id) => {
-  ui.handleEntity(kind, id);
+  const selected = ui.handleEntity(kind, id);
   refresh(true);
+  return selected;
 });
 
 function gameLoop(now: number): void {
@@ -141,9 +152,13 @@ function gameLoop(now: number): void {
 requestAnimationFrame(gameLoop);
 
 window.advanceTime = (ms: number): void => {
+  if (!Number.isFinite(ms) || ms < 0) return;
+  manualTimeRemainder += ms;
+  const ticks = Math.floor((manualTimeRemainder + 1e-8) / 100);
+  manualTimeRemainder = Math.max(0, manualTimeRemainder - ticks * 100);
   const wasPaused = simulation.paused;
   simulation.paused = false;
-  simulation.step(Math.max(1, Math.round(ms / 100)));
+  simulation.step(ticks);
   simulation.paused = wasPaused;
   refresh(true);
 };
@@ -184,9 +199,10 @@ window.render_game_to_text = (): string => {
     },
     combatRules: {
       conventionalDefenderPopulationLoss: false,
-      neutralCaptureIntervalTicks: 20,
-      maximumCellsPerAdvance: 1,
-      populationScaledCapturePace: "10-50 ticks per cell based on total population including mobilized troops; neutral/equal-strength fronts take 20 ticks",
+      expansionReference: EXPANSION_REFERENCE,
+      expansionTickMilliseconds: 100,
+      expansionBudgetPerTick: 1,
+      populationScaledCapturePace: "OpenFront tick-fraction formula: committed force, defender reserve, local front width, terrain, territory size, Fortress and fallout",
       desertAttackerLoss: "1.5x",
       mountainAttackerLoss: "2.5x",
       alliedTargetsRequireAllianceBreak: true,
@@ -241,7 +257,7 @@ window.render_game_to_text = (): string => {
     activeShortcut: ui.activeShortcut(),
     selectedNation: summary.nations.find((nation) => nation.id === summary.selectedNation)?.name ?? null,
     buildings: summary.buildings.filter((building) => building.owner === summary.playerId || building.cell === summary.selectedCell).map((building) => ({ id: building.id, type: building.type, state: building.state, level: building.level, queuedUpgrades: building.queuedUpgrades ?? 0, cell: building.cell, progress: Math.round((building.progress / Math.max(1, building.buildTicks)) * 100) })),
-    attackFronts: summary.attacks.map((attack) => ({ id: attack.id, attacker: attack.attacker, defender: attack.defender, targetCell: attack.targetCell, frontCell: attack.frontCell, commitment: attack.commitment, initialPopulation: attack.initialTroops, committedPopulation: Math.round(attack.troops), defendingPopulation: Math.round(attack.defendingTroops ?? 0), captureIntervalTicks: simulation.attackCaptureIntervalTicks(attack.attacker, attack.defender), terrainDefenseNeutralized: Boolean(attack.countered), capturedCells: attack.capturedCells, retreating: attack.retreating, continuousCampaign: Boolean(attack.sweep) })),
+    attackFronts: summary.attacks.map((attack) => ({ id: attack.id, attacker: attack.attacker, defender: attack.defender, targetCell: attack.targetCell, frontCell: attack.frontCell, commitment: attack.commitment, initialPopulation: attack.initialTroops, committedPopulation: Math.round(attack.troops), defendingPopulation: Math.round(attack.defendingTroops ?? 0), tickFraction: attack.lastTickFraction ?? null, queuedBorderCells: (attack.frontierCells?.length ?? 1) - (attack.frontierHead ?? 0), terrainDefenseNeutralized: Boolean(attack.countered), capturedCells: attack.capturedCells, retreating: attack.retreating, continuousCampaign: Boolean(attack.sweep) })),
     mutualBattles: mutualBattleZones(summary.attacks, simulation.owner, world).map((zone) => ({ ...zone, names: zone.nations.map((id) => summary.nations.find((nation) => nation.id === id)?.name), shaderVisible: globe.isOwnershipVisible() })),
     encirclements: summary.encirclements.map((status) => ({ owner: status.owner, surrounder: status.surrounder, state: status.state, secondsToActive: Math.max(0, (status.activationTick - summary.tick) / TICKS_PER_SECOND), defenseMultiplier: status.defenseMultiplier, suppliedByPort: status.suppliedByPort })),
     projectiles: summary.missiles.map((missile) => ({ id: missile.id, kind: missile.kind, owner: missile.owner, targetCell: missile.targetCell, trajectoryCell: simulation.missileTrajectoryCell(missile, Math.min(summary.tick, missile.impactTick)), secondsToImpact: Math.max(0, (missile.impactTick - summary.tick) / TICKS_PER_SECOND) })),
@@ -288,6 +304,13 @@ window.__globalNations = { simulation, globe, start: startGame };
 
 window.addEventListener("keydown", (event) => {
   const tag = (event.target as HTMLElement | null)?.tagName;
+  if (event.key === "Escape") {
+    ui.cancelOrder();
+    refresh(true);
+    return;
+  }
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (event.target as HTMLElement | null)?.isContentEditable) return;
+  if (event.repeat) return;
   if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && /^[1-6]$/.test(event.key)) {
     if (ui.handleShortcut(event.key)) {
       event.preventDefault();

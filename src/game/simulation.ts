@@ -38,8 +38,10 @@ import {
   type WorldData,
 } from "./types";
 import { adjacentRiverIds, cellToLonLat, haversineKm, isPlayableLand, lonLatToCell, neighbors } from "./world";
+import { expansionTickFraction } from "./expansion";
 
 const SAVE_KEY = "global-nations-save-v2";
+const NO_BUILDINGS: readonly Building[] = [];
 const FULL_NATION_KINDS = new Set(["human", "ai"]);
 const WARSHIP_COST = 1200;
 const MAX_WARSHIPS_PER_NATION = 8;
@@ -167,6 +169,7 @@ function wrappedDistanceSquared(a: number, b: number, world: WorldData): number 
 }
 
 export class RoomSimulation {
+  private readonly attackFrontierSets = new Map<number, Set<number>>();
   readonly owner: Int16Array;
   readonly falloutUntil: Int32Array;
   readonly cellDefenseMultiplier: Float32Array;
@@ -187,6 +190,7 @@ export class RoomSimulation {
   playerId = 1;
   selectedCell = -1;
   selectedNation = 0;
+  commandRevision = 0;
   reservedCell = -1;
   spawnDeadline = 0;
   winner?: number;
@@ -258,6 +262,7 @@ export class RoomSimulation {
     this.nations.length = 0;
     this.buildings.length = 0;
     this.attacks.length = 0;
+    this.attackFrontierSets.clear();
     this.navalExpeditions.length = 0;
     this.tradeShips.length = 0;
     this.warships.length = 0;
@@ -319,6 +324,7 @@ export class RoomSimulation {
 
   command(command: GameCommand): boolean {
     const success = this.executeCommand(command);
+    if (success) this.commandRevision += 1;
     if (success && !this.suppressCommandBroadcast) this.commandListener?.(this.playerId, command, this.tick);
     return success;
   }
@@ -764,10 +770,28 @@ export class RoomSimulation {
       if (troops < 1) return this.fail(`Leave at least ${MIN_NATION_POPULATION} people at home.`);
       attacker.population = Math.max(MIN_NATION_POPULATION, attacker.population - troops);
     }
+    // Seed a short section of the real border rather than a single brittle
+    // tip. An opposing capture must not silently cancel an otherwise valid
+    // front that still has neighboring land contact.
+    const frontierCells: number[] = [];
+    const nearby = [{ cell: frontCell, distance: 0 }];
+    const visited = new Set([frontCell]);
+    for (let head = 0; head < nearby.length; head++) {
+      const { cell, distance } = nearby[head];
+      const adjacent = neighbors(cell, this.world);
+      if (adjacent.some((next) => this.owner[next] === attackerId)) frontierCells.push(cell);
+      if (distance >= 3) continue;
+      for (const next of adjacent) {
+        if (visited.has(next) || this.owner[next] !== defenderId || !isPlayableLand(next, this.world)) continue;
+        visited.add(next);
+        nearby.push({ cell: next, distance: distance + 1 });
+      }
+    }
     this.attacks.push({
       id: this.nextAttackId++, attacker: attackerId, defender: defenderId, targetCell, frontCell,
       commitment: fraction, initialTroops: troops, troops, startedTick: this.tick, active: true,
       lastCaptureTick: this.tick,
+      frontierCells, frontierHead: 0,
       retreating: false, capturedCells: 0, defendingTroops: 0, countered: false,
     });
     if (!silent && attackerId === this.playerId) this.addEvent("warn", defenderId ? `Attack front opened against ${this.nation(defenderId)?.name}.` : "Expansion front opened into neutral land.");
@@ -849,6 +873,9 @@ export class RoomSimulation {
   private finishAttack(attack: AttackFront, returnRate = 1): void {
     if (!attack.active) return;
     attack.active = false;
+    this.attackFrontierSets.delete(attack.id);
+    attack.frontierCells = [];
+    attack.frontierHead = 0;
     const attacker = this.nation(attack.attacker);
     if (attacker?.alive && attack.troops > 0) attacker.population += attack.troops * returnRate;
     attack.troops = 0;
@@ -1260,48 +1287,52 @@ export class RoomSimulation {
     }
   }
 
-  private mobilizedPopulation(ownerId: number): number {
-    const nation = this.nation(ownerId);
-    if (!nation) return 0;
-    const fronts = this.attacks
-      .filter((attack) => attack.active && attack.attacker === ownerId)
-      .reduce((total, attack) => total + Math.max(0, attack.troops), 0);
-    const fleets = this.navalExpeditions
-      .filter((fleet) => fleet.active && fleet.owner === ownerId)
-      .reduce((total, fleet) => total + Math.max(0, fleet.committedPopulation), 0);
-    return Math.max(1, nation.population + fronts + fleets);
-  }
-
-  attackCaptureIntervalTicks(attackerId: number, defenderId: number, populations?: ReadonlyMap<number, number>): number {
-    // One cell every two seconds at parity (or on neutral land). Committed
-    // troops still count toward national strength, so launching a front does
-    // not itself erase the attacker's population advantage. Even overwhelming
-    // force takes a full second per cell; a strong defender can delay it to five.
-    if (defenderId <= 0) return 20;
-    const attacker = populations?.get(attackerId) ?? this.mobilizedPopulation(attackerId);
-    const defender = populations?.get(defenderId) ?? this.mobilizedPopulation(defenderId);
-    return Math.max(10, Math.min(50, Math.round(20 * Math.sqrt(Math.max(1, defender) / Math.max(1, attacker)))));
-  }
-
   private updateAttacks(): void {
     if (!this.attacks.some((front) => front.active)) return;
-    // Cache once per tick instead of rescanning every front/fleet per attack.
-    const populations = new Map(this.nations.map((nation) => [nation.id, nation.population]));
-    for (const front of this.attacks) if (front.active) populations.set(front.attacker, (populations.get(front.attacker) ?? 0) + Math.max(0, front.troops));
-    for (const fleet of this.navalExpeditions) if (fleet.active) populations.set(fleet.owner, (populations.get(fleet.owner) ?? 0) + Math.max(0, fleet.committedPopulation));
+    // Index defenses once, not a whole-building scan for every captured cell.
+    const forts = new Map<number, Building[]>();
+    const capitals = new Set<number>();
+    const structuresAtCell = new Map<number, Building[]>();
+    for (const building of this.buildings) {
+      const structures = structuresAtCell.get(building.cell) ?? [];
+      structures.push(building);
+      structuresAtCell.set(building.cell, structures);
+      if (building.state !== "completed" || building.integrity <= 0) continue;
+      if (building.type === "capital") capitals.add(building.cell);
+      if (building.type === "fortress") {
+        const owned = forts.get(building.owner) ?? [];
+        owned.push(building);
+        forts.set(building.owner, owned);
+      }
+    }
     for (const attack of this.attacks) {
       if (!attack.active) continue;
       const attacker = this.nation(attack.attacker);
       const defender = this.nation(attack.defender);
-      if (!attacker?.alive || (attack.defender > 0 && !defender?.alive)) {
+      if (!attacker?.alive || (attack.defender > 0 && (!defender?.alive || this.areAllied(attacker.id, attack.defender)))) {
         this.finishAttack(attack);
         continue;
       }
-      const captureInterval = this.attackCaptureIntervalTicks(attack.attacker, attack.defender, populations);
-      if (this.tick - (attack.lastCaptureTick ?? attack.startedTick) < captureInterval) continue;
-      attack.lastCaptureTick = this.tick;
-      // One resolution per advance, regardless of the committed force size.
-      for (let capture = 0; capture < 1 && attack.troops >= 1; capture += 1) {
+      attack.frontierCells ??= [attack.frontCell];
+      attack.frontierHead ??= 0;
+      let pending = this.attackFrontierSets.get(attack.id);
+      if (!pending) {
+        pending = new Set(attack.frontierCells.slice(attack.frontierHead));
+        this.attackFrontierSets.set(attack.id, pending);
+      }
+      const enqueue = (origin: number): void => {
+        for (const cell of neighbors(origin, this.world)) {
+          if (!pending.has(cell) && this.owner[cell] === attack.defender && isPlayableLand(cell, this.world)) {
+            pending.add(cell);
+            attack.frontierCells!.push(cell);
+          }
+        }
+      };
+      // Same 100 ms budget and [0, 4] width jitter as the reference rate.
+      // The queue widens locally; it never rescans the globe or crosses water.
+      const width = pending.size + this.random.int(5);
+      let budget = 1;
+      while (budget > 0 && attack.active && attack.troops >= 1) {
         const defendingTroops = attack.defendingTroops ?? 0;
         if (defendingTroops > 0) {
           const clash = Math.min(attack.troops, defendingTroops);
@@ -1312,37 +1343,30 @@ export class RoomSimulation {
             break;
           }
         }
-        const frontIsReachable = this.owner[attack.frontCell] === attack.defender
-          && neighbors(attack.frontCell, this.world).some((cell) => this.owner[cell] === attacker.id);
-        const candidates = frontIsReachable
-          ? [attack.frontCell]
-          : [...new Set(
-            [attack.frontCell, ...neighbors(attack.frontCell, this.world).filter((cell) => this.owner[cell] === attacker.id)]
-              .flatMap((origin) => neighbors(origin, this.world)),
-          )]
-            .filter((cell) => this.owner[cell] === attack.defender && isPlayableLand(cell, this.world))
-            .sort((a, b) => wrappedDistanceSquared(a, attack.targetCell, this.world) - wrappedDistanceSquared(b, attack.targetCell, this.world));
-        if (!candidates.length && attack.sweep) {
-          this.rebuildFrontierIndex();
-          const assigned = new Set(this.attacks
-            .filter((front) => front.active && front.id !== attack.id && front.attacker === attack.attacker && front.defender === attack.defender)
-            .map((front) => front.frontCell));
-          const nextFront = (this.frontierByOwner.get(attacker.id)?.get(attack.defender) ?? [])
-            .filter((cell) => !assigned.has(cell))
-            .sort((a, b) => wrappedDistanceSquared(a, attack.targetCell, this.world) - wrappedDistanceSquared(b, attack.targetCell, this.world))[0];
-          if (nextFront !== undefined) candidates.push(nextFront);
-        }
-        if (!candidates.length) {
+        if (attack.frontierHead >= attack.frontierCells.length) {
           this.finishAttack(attack);
           break;
         }
-        const target = candidates[0];
+        const target = attack.frontierCells[attack.frontierHead++];
+        pending.delete(target);
+        if (this.owner[target] === attacker.id) { enqueue(target); continue; }
+        if (this.owner[target] !== attack.defender || !isPlayableLand(target, this.world)
+          || !neighbors(target, this.world).some((cell) => this.owner[cell] === attacker.id)) continue;
         const terrain = TERRAIN_INFO[this.world.terrain[target] as TerrainKind];
         const falloutMultiplier = this.falloutUntil[target] > this.tick ? 20 : 1;
+        const localFortress = defender ? forts.get(defender.id)?.find((building) =>
+          building.owner === defender.id && building.state === "completed"
+          && haversineKm(building.cell, target, this.world) < FORTRESS_DEFENSE_RANGE_KM) : undefined;
+        attack.lastTickFraction = expansionTickFraction({
+          terrain: this.world.terrain[target] as TerrainKind, force: attack.troops,
+          frontWidth: width, attackerLand: attacker.land,
+          defender: defender ? { population: defender.population, land: defender.land, fortress: Boolean(localFortress) } : null,
+          falloutRatio: falloutMultiplier > 1 ? this.activeFalloutCells.size / Math.max(1, this.world.landCells.length) : undefined,
+        });
+        budget -= attack.lastTickFraction;
         let normalDefense = 0;
         if (defender) {
-          const localFortress = this.buildings.find((building) => building.owner === defender.id && building.type === "fortress" && building.state === "completed" && haversineKm(building.cell, target, this.world) < FORTRESS_DEFENSE_RANGE_KM);
-          const capital = this.buildings.some((building) => building.owner === defender.id && building.type === "capital" && building.cell === target && building.state === "completed" && building.integrity > 0);
+          const capital = capitals.has(target);
           const defenseTech = 1 + ERA_ORDER.indexOf(defender.era) * 0.12 + (defender.generalLevel - 1) * 0.025;
           const populationDefense = defender.population / Math.max(1, defender.land);
           const fortressBonus = localFortress ? 1.22 + Math.max(1, localFortress.level) * 0.045 : 1;
@@ -1362,11 +1386,17 @@ export class RoomSimulation {
         );
         attack.troops = Math.max(0, attack.troops - attackerLoss);
         if (attack.troops >= 1) {
-          this.captureCell(target, attacker.id);
+          this.captureCell(target, attacker.id, structuresAtCell.get(target) ?? NO_BUILDINGS);
           attack.frontCell = target;
+          attack.lastCaptureTick = this.tick;
           attack.capturedCells += 1;
+          if (attack.active) enqueue(target);
           attacker.generalXp += defender ? 1.4 : 0.25;
         }
+      }
+      if (attack.active && attack.frontierHead > 128) {
+        attack.frontierCells = attack.frontierCells.slice(attack.frontierHead);
+        attack.frontierHead = 0;
       }
       if (attack.troops < 1) {
         this.finishAttack(attack);
@@ -1374,13 +1404,13 @@ export class RoomSimulation {
     }
   }
 
-  private captureCell(cell: number, newOwner: number): void {
+  private captureCell(cell: number, newOwner: number, localStructures: readonly Building[] = this.buildings): void {
     if (!isPlayableLand(cell, this.world)) return;
     const oldOwner = this.owner[cell];
     if (oldOwner === newOwner) return;
     this.setOwner(cell, newOwner);
     this.markEncirclementDirty();
-    for (const building of this.buildings) {
+    for (const building of localStructures) {
       if (building.cell !== cell || building.owner === newOwner) continue;
       if (building.type === "mars") {
         building.integrity = 0;
@@ -2563,6 +2593,7 @@ export class RoomSimulation {
       mix(Math.round(attack.troops)); mix(Math.round(attack.defendingTroops ?? 0));
       mix(attack.active ? 1 : 0); mix(attack.countered ? 1 : 0);
       mix(attack.lastCaptureTick ?? attack.startedTick);
+      for (const cell of (attack.frontierCells ?? []).slice(attack.frontierHead ?? 0)) mix(cell);
     }
     for (const expedition of this.navalExpeditions) {
       mix(expedition.id); mix(expedition.owner); mix(expedition.sourceCell); mix(expedition.targetCell);
@@ -2684,6 +2715,7 @@ export class RoomSimulation {
         queuedUpgrades: building.queuedUpgrades ?? 0,
         capitalPopulationGrantedOwner: building.capitalPopulationGrantedOwner ?? (building.type === "capital" && building.state === "completed" ? building.owner : undefined),
       })));
+      this.attackFrontierSets.clear();
       this.attacks.splice(0, this.attacks.length, ...save.attacks.map((attack) => ({
         ...attack,
         frontCell: attack.frontCell ?? attack.targetCell,

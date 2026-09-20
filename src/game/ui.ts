@@ -54,12 +54,14 @@ export class GameUI {
   private radialCell = -1;
   private seenThreats = new Set<string>();
   private threatFlashTimer = 0;
+  private toastTimer = 0;
   private leaderboardSort: LeaderboardSort = "land";
   private leaderboardExpanded = false;
   private lastLeaderboardKey = "";
   private selectedAttackId = -1;
   private selectedWarshipId = -1;
   private uiPointerDown = { x: 0, y: 0 };
+  private uiButtonHeld = false;
   private hostFriendsHandler: (name: string, color: string, flag: string) => void = () => undefined;
   private joinFriendsHandler: (code: string, name: string, color: string, flag: string) => void = () => undefined;
   private startFriendsHandler: (config: GameConfig) => boolean = () => false;
@@ -141,7 +143,7 @@ export class GameUI {
           <button data-panel="strategic" title="Strategic weapons · key 5"><span>△</span><small>Strategic</small></button>
         </nav>
 
-        <div class="attack-control glass-panel"><div><span>Attack force</span><strong id="attack-output">35%</strong></div><input id="attack-population" aria-label="Attack population percentage" type="range" min="1" max="99" step="1" value="35"><small>Left-click to inspect · right-click to commit 1–99%</small></div>
+        <div class="attack-control glass-panel"><div><span>Attack force</span><strong id="attack-output">35%</strong></div><input id="attack-population" aria-label="Attack population percentage" type="range" min="1" max="99" step="1" value="35"><small id="order-hint">Left: inspect · Right: commands · 1: attack · Esc: cancel</small></div>
         <section id="threat-panel" class="threat-panel glass-panel hidden"></section>
         <section id="leaderboard" class="leaderboard glass-panel"></section>
 
@@ -185,21 +187,27 @@ export class GameUI {
     this.root.querySelector("#start-friends")?.classList.toggle("hidden", !state.connected || !state.host);
   }
 
-  handleEntity(kind: "warship", id: number): void {
-    if (kind !== "warship") return;
+  handleEntity(kind: "warship", id: number): boolean {
+    if (kind !== "warship" || this.pending) return false;
     const warship = this.simulation.warships.find((ship) => ship.id === id && ship.owner === this.simulation.playerId && ship.active);
-    if (!warship) return;
+    if (!warship) return false;
     this.selectedWarshipId = id;
     this.simulation.setSelectedCell(warship.targetCell ?? warship.cell);
-    this.showToast(`Warship ${id} selected · left-click ocean, lake, river, or coastal land to move.`);
+    this.closeRadialMenu();
+    this.showToast(`Warship ${id} selected · click water to move · Esc cancels.`);
     this.renderInspector(this.simulation.summary());
+    return true;
   }
 
   private bindEvents(): void {
     this.root.addEventListener("pointerdown", (event) => {
       this.uiPointerDown = { x: event.clientX, y: event.clientY };
+      this.uiButtonHeld = Boolean((event.target as HTMLElement).closest("button"));
     });
+    window.addEventListener("pointercancel", () => { this.uiButtonHeld = false; });
+    window.addEventListener("pointerup", () => { this.uiButtonHeld = false; });
     this.root.addEventListener("pointerup", (event) => {
+      this.uiButtonHeld = false;
       if (event.button !== 0 || Math.hypot(event.clientX - this.uiPointerDown.x, event.clientY - this.uiPointerDown.y) > 7) return;
       const target = (event.target as HTMLElement).closest<HTMLButtonElement>("button:not(:disabled)");
       if (!target || target.closest("#canvas-host")) return;
@@ -285,13 +293,9 @@ export class GameUI {
       }
       const action = target.dataset.action;
       if (action === "attack") {
-        this.pending = { type: "attack" };
-        this.syncShortcutState();
-        this.showToast("Left-click a target to inspect it, then right-click to open the attack front.");
+        this.handleShortcut("1");
       } else if (action === "fleet") {
-        this.pending = { type: "fleet" };
-        this.syncShortcutState();
-        this.showToast("Left-click a coast or major riverbank, then right-click to launch a fleet.");
+        this.handleShortcut("2");
       } else if (action === "confirm-spawn") this.simulation.command({ type: "confirm_spawn" });
       else if (action === "save") {
         this.simulation.save();
@@ -438,6 +442,7 @@ export class GameUI {
   }
 
   private togglePanel(panel: Exclude<Panel, null>): void {
+    this.selectedWarshipId = -1;
     this.panel = this.panel === panel ? null : panel;
     this.pending = null;
     this.renderPanel();
@@ -447,6 +452,7 @@ export class GameUI {
   handleShortcut(key: string): boolean {
     if (this.simulation.mode !== "playing") return false;
     this.closeRadialMenu();
+    this.selectedWarshipId = -1;
     if (key === "1") {
       this.panel = null;
       this.pending = { type: "attack", immediate: true };
@@ -474,7 +480,18 @@ export class GameUI {
       return false;
     }
     this.syncShortcutState();
+    this.renderPanel();
     return true;
+  }
+
+  cancelOrder(): void {
+    this.pending = null;
+    this.selectedWarshipId = -1;
+    this.panel = null;
+    this.closeRadialMenu();
+    this.renderPanel();
+    this.syncShortcutState();
+    this.showToast("Order cancelled · left-click inspects · right-click opens commands.");
   }
 
   private syncShortcutState(): void {
@@ -492,9 +509,18 @@ export class GameUI {
     this.root.querySelectorAll<HTMLElement>("[data-shortcut]").forEach((button) => {
       button.classList.toggle("active", button.dataset.shortcut === activeKey);
     });
+    const host = this.root.querySelector<HTMLElement>("#canvas-host");
+    if (host) host.dataset.order = this.pending?.type ?? "inspect";
+    this.text("order-hint", this.pending
+      ? `${this.pending.type === "fleet" ? "Transport" : this.pending.type === "build" ? "Construction" : this.pending.type === "missile" ? "Missile" : "Attack"} ready · click a target · Esc cancels`
+      : "Left: inspect · Right: commands · 1: attack · Esc: cancel");
+    this.root.querySelectorAll<HTMLElement>(".action-dock [data-action]").forEach((button) => {
+      button.classList.toggle("active", button.dataset.action === this.pending?.type);
+    });
   }
 
   handleCell(cell: number, rawCell = cell): boolean {
+    this.closeRadialMenu();
     if (this.simulation.mode === "spawn") {
       const success = this.simulation.command({ type: "reserve_spawn", cell: rawCell });
       if (!success) this.showToast("Choose non-snow land away from other Capitals.", true);
@@ -507,7 +533,8 @@ export class GameUI {
       if (success) this.selectedWarshipId = -1;
       return true;
     }
-    if (this.pending?.type === "build") cell = rawCell;
+    // Building hit assistance is only for inspection, never for an order.
+    if (this.pending) cell = rawCell;
     this.simulation.setSelectedCell(cell);
     if (!this.pending || this.simulation.mode !== "playing") return false;
     if (this.pending.type === "attack" || this.pending.type === "fleet") {
@@ -546,6 +573,7 @@ export class GameUI {
 
   handleCommandCell(cell: number, clientX: number, clientY: number): boolean {
     if (this.simulation.mode !== "playing") return false;
+    if (this.selectedWarshipId >= 0) return this.handleCell(cell, cell);
     this.simulation.setSelectedCell(cell);
     if (this.world.terrain[cell] === TerrainKind.Ocean || (this.world.riverMask?.[cell] ?? 0) > 0) {
       this.closeRadialMenu();
@@ -572,19 +600,6 @@ export class GameUI {
       if (success) this.pending = null;
       this.syncShortcutState();
       this.closeRadialMenu();
-      return true;
-    }
-    // A riverbank on the far side of a water channel has only one meaningful
-    // movement order, so a normal right-click launches the crossing directly.
-    if (this.simulation.canLaunchRiverFleet(this.simulation.playerId, cell)) {
-      const success = this.simulation.command({ type: "naval_attack", cell, commitment: this.attackCommitment });
-      this.closeRadialMenu();
-      this.showToast(
-        success
-          ? `River fleet launched with ${Math.round(this.attackCommitment * 100)}% of available population.`
-          : this.simulation.commandFailure() || "That river crossing is unavailable.",
-        !success,
-      );
       return true;
     }
     this.radialCell = cell;
@@ -700,7 +715,8 @@ export class GameUI {
     toast.textContent = message;
     toast.classList.remove("hidden", "danger");
     toast.classList.toggle("danger", danger);
-    window.setTimeout(() => toast.classList.add("hidden"), 3200);
+    window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => toast.classList.add("hidden"), 3200);
   }
 
   private renderPanel(): void {
@@ -796,6 +812,9 @@ export class GameUI {
   }
 
   update(summary: GameSummary): void {
+    // Keep the pressed button node alive until release; replacing a live
+    // inspector/panel between pointerdown and pointerup can swallow clicks.
+    if (this.uiButtonHeld) return;
     if (summary.mode !== "menu" && this.root.querySelector("#setup-screen:not(.hidden)")) this.showGame();
     const player = summary.player;
     if (player) {

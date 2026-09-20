@@ -356,7 +356,7 @@ describe("land and naval expansion", () => {
 
     const initialDefenderPopulation = defender.population;
     expect(simulation.command({ type: "attack", cell: 17, commitment: 0.45 })).toBe(true);
-    simulation.step(10);
+    simulation.step(1);
     expect(simulation.attacks[0].troops).toBeLessThan(simulation.attacks[0].initialTroops);
     expect(defender.population).toBe(initialDefenderPopulation);
     expect(defender.alive).toBe(true);
@@ -540,7 +540,7 @@ describe("land and naval expansion", () => {
   });
 
   it("produces one-second compact network frames with ownership deltas", () => {
-    const world = landWorld(6, 3);
+    const world = landWorld(60, 30);
     const simulation = new RoomSimulation(world);
     const player = nation(1, "human", "Delta Tester");
     simulation.nations.push(player);
@@ -549,13 +549,13 @@ describe("land and naval expansion", () => {
     expect(simulation.command({ type: "attack", cell: 8, commitment: 0.2 })).toBe(true);
     simulation.step(10);
     expect(simulation.networkFrameDue()).toBe(true);
-    expect(simulation.createNetworkFrame().ownerDeltas).toHaveLength(0);
-    simulation.step(10);
     const frame = simulation.createNetworkFrame();
     expect(simulation.networkFrameDue()).toBe(true);
     expect(frame.ownerDeltas.some(([cell, owner]) => cell === 8 && owner === player.id)).toBe(true);
     expect(frame.nations).toHaveLength(1);
-    expect(frame.tick).toBe(20);
+    expect(frame.tick).toBe(10);
+    simulation.createNetworkFrame(true);
+    expect(simulation.createNetworkFrame().ownerDeltas).toHaveLength(0);
   });
 
   it("retreats every independent front and returns surviving troops with the withdrawal loss", () => {
@@ -702,7 +702,7 @@ describe("fallout and Port fleets", () => {
       if (fallout) simulation.falloutUntil[8] = 900;
       simulation.mode = "playing";
       expect(simulation.command({ type: "attack", cell: 8, commitment: 0.5 })).toBe(true);
-      simulation.step(20);
+      simulation.step(1);
       return simulation.attacks[0].troops;
     };
     const normalSurvivors = make(false);
@@ -1058,25 +1058,7 @@ describe("persistent ships, Capitals, strategic defense, and queued construction
     expect(defender.stats.missilesIntercepted).toBe(1);
   });
 
-  it("uses population superiority to speed or slow capture cadence around the neutral pace", () => {
-    const simulation = new RoomSimulation(landWorld(12, 5));
-    const attacker = nation(1, "human", "Large Nation");
-    const defender = nation(2, "ai", "Small Nation");
-    attacker.population = 40_000;
-    defender.population = 10_000;
-    simulation.nations.push(attacker, defender);
-    expect(simulation.attackCaptureIntervalTicks(1, 0)).toBe(20);
-    expect(simulation.attackCaptureIntervalTicks(1, 2)).toBe(10);
-    attacker.population = 20_000;
-    expect(simulation.attackCaptureIntervalTicks(1, 2)).toBe(14);
-    attacker.population = 10_000;
-    expect(simulation.attackCaptureIntervalTicks(1, 2)).toBe(20);
-    attacker.population = 4_000;
-    defender.population = 40_000;
-    expect(simulation.attackCaptureIntervalTicks(1, 2)).toBe(50);
-  });
-
-  it("advances at most one cell every two seconds on neutral land, even with a large force", () => {
+  it("uses a fresh 100 ms expansion budget and widens the local front", () => {
     const simulation = new RoomSimulation(landWorld(80, 40));
     const player = nation(1, "human", "Deliberate Advance");
     player.population = 1_000_000;
@@ -1085,18 +1067,18 @@ describe("persistent ships, Capitals, strategic defense, and queued construction
     simulation.mode = "playing";
     expect(simulation.command({ type: "attack", cell: 1601, commitment: 0.9 })).toBe(true);
     const front = simulation.attacks[0];
-    simulation.step(19);
-    expect(front.capturedCells).toBe(0);
+    const initialWidth = front.frontierCells!.length;
     simulation.step(1);
-    expect(front.capturedCells).toBe(1);
-    simulation.step(19);
-    expect(front.capturedCells).toBe(1);
+    expect(front.capturedCells).toBeGreaterThanOrEqual(1);
+    expect(front.capturedCells).toBeLessThanOrEqual(Math.ceil((initialWidth + 4) * 2 / 5));
+    const first = front.capturedCells;
     simulation.step(1);
-    expect(front.capturedCells).toBe(2);
-    expect(front.lastCaptureTick).toBe(40);
+    expect(front.capturedCells).toBeGreaterThan(first);
+    expect(front.frontierCells!.length - front.frontierHead!).toBeGreaterThan(1);
+    expect(front.lastCaptureTick).toBe(2);
   });
 
-  it("counts mobilized population and never bursts when the strength ratio changes", () => {
+  it("preserves defender reserves and returns an active front when an alliance forms", () => {
     const simulation = new RoomSimulation(landWorld(80, 40));
     const attacker = nation(1, "human", "One");
     const defender = nation(2, "human", "Two");
@@ -1107,21 +1089,17 @@ describe("persistent ships, Capitals, strategic defense, and queued construction
     for (let cell = 1610; cell < 1630; cell++) simulation.owner[cell] = 2;
     simulation.mode = "playing";
     expect(simulation.command({ type: "attack", cell: 1610, commitment: 0.5 })).toBe(true);
-    expect(simulation.attackCaptureIntervalTicks(1, 2)).toBe(20);
-    simulation.step(19);
-    expect(simulation.attacks[0].capturedCells).toBe(0);
     simulation.step(1);
-    expect(simulation.attacks[0].capturedCells).toBe(1);
-    defender.population = 1_000;
-    simulation.step(9);
-    expect(simulation.attacks[0].capturedCells).toBe(1);
+    expect(simulation.attacks[0].capturedCells).toBeGreaterThan(0);
+    expect(simulation.attacks[0].lastTickFraction).toBeGreaterThan(0);
+    expect(defender.population).toBe(100000);
+    expect(simulation.attacks[0].troops).toBeLessThan(50000);
+    const before = simulation.attacks[0].troops;
+    attacker.allies.push(2); defender.allies.push(1);
+    const home = attacker.population;
     simulation.step(1);
-    expect(simulation.attacks[0].capturedCells).toBe(2);
-    defender.population = 1_000_000;
-    simulation.step(49);
-    expect(simulation.attacks[0].capturedCells).toBe(2);
-    simulation.step(1);
-    expect(simulation.attacks[0].capturedCells).toBe(3);
+    expect(simulation.attacks[0].active).toBe(false);
+    expect(attacker.population).toBeCloseTo(home + before);
   });
 
   it("keeps allied trade locked until betrayal, then allows trade to stop", () => {

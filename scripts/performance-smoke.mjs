@@ -13,7 +13,7 @@ page.on("console", (message) => {
 page.on("pageerror", (error) => errors.push(error.message));
 
 const navigationStarted = performance.now();
-await page.goto("http://127.0.0.1:5173", { waitUntil: "networkidle" });
+await page.goto(process.env.GAME_URL ?? "http://127.0.0.1:5173", { waitUntil: "networkidle" });
 await page.waitForFunction(() => Boolean(window.__globalNations));
 const startupWallMs = performance.now() - navigationStarted;
 

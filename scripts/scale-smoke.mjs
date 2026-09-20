@@ -11,7 +11,7 @@ page.on("console", (message) => {
 });
 page.on("pageerror", (error) => errors.push(error.message));
 
-await page.goto("http://127.0.0.1:5173", { waitUntil: "networkidle" });
+await page.goto(process.env.GAME_URL ?? "http://127.0.0.1:5173", { waitUntil: "networkidle" });
 const result = await page.evaluate(() => {
   const { simulation, globe, start } = window.__globalNations;
   start({

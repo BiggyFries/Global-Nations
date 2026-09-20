@@ -83,7 +83,13 @@ await first.waitForFunction((cell) => window.__globalNations.simulation.selected
   throw new Error(`Expanded building hit target failed: ${JSON.stringify({ cityCell: setup.cityCell, cityPoint, hit, selected: await first.evaluate(() => window.__globalNations.simulation.selectedCell) })}`);
 });
 const upgrade = first.locator('[data-action="upgrade-building"][data-building-id="9001"]');
-await upgrade.click();
+const upgradeBox = await upgrade.boundingBox();
+if (!upgradeBox) throw new Error("Upgrade button is not visible");
+await first.mouse.move(upgradeBox.x + upgradeBox.width / 2, upgradeBox.y + upgradeBox.height / 2);
+await first.mouse.down();
+// Cross multiple live HUD refreshes while held: the same button must survive.
+await first.waitForTimeout(650);
+await first.mouse.up();
 await first.locator('[data-action="upgrade-building"][data-building-id="9001"]').click();
 await first.locator('[data-action="upgrade-building"][data-building-id="9001"]').click();
 const queued = await first.evaluate(() => window.__globalNations.simulation.buildings.find((building) => building.id === 9001)?.queuedUpgrades);

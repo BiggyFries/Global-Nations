@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { PointerIntent } from "./pointer-intent";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { KTX2Loader } from "three/addons/loaders/KTX2Loader.js";
 import { TERRAIN_INFO } from "./data";
@@ -157,20 +158,24 @@ export class GlobeRenderer {
   private readonly strategicMarkers: THREE.InstancedMesh;
   private readonly buildingLevelBands: THREE.InstancedMesh;
   private readonly spawnMarker: THREE.Mesh;
+  private readonly advanceMarkers: THREE.InstancedMesh;
+  private readonly reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   private readonly labelLayer: HTMLElement;
   private readonly labels = new Map<number, HTMLElement>();
   private readonly attackLabels = new Map<number, HTMLElement>();
   private readonly raycaster = new THREE.Raycaster();
+  private readonly pickSphere = new THREE.Sphere(new THREE.Vector3(), GLOBE_RADIUS);
+  private readonly pickPoint = new THREE.Vector3();
   private readonly pointer = new THREE.Vector2();
-  private pointerDown = new THREE.Vector2();
+  private readonly pointerIntent = new PointerIntent();
   private selectHandler: (cell: number, rawCell: number) => void = () => undefined;
   private commandHandler: (cell: number, clientX: number, clientY: number) => void = () => undefined;
-  private entityHandler: (kind: "warship", id: number) => void = () => undefined;
+  private entityHandler: (kind: "warship", id: number) => boolean = () => false;
   private lastStructureSignature = "";
   private lastMissileSignature = "";
   private lastShipSignature = "";
   private lastLabelSignature = "";
-  private lastEntityTick = -1;
+  private lastEntitySummary: GameSummary | null = null;
   private lastLabelUpdateSeconds = -Infinity;
   private ownershipVisible = true;
   private ownershipTextureUploads = 0;
@@ -726,6 +731,18 @@ export class GlobeRenderer {
     this.globe.rotation.y = -Math.PI / 2;
     this.scene.add(this.globe);
     this.spawnMarker = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.19, 8), new THREE.MeshBasicMaterial({ color: 0x76fff4, transparent: true, opacity: 0.9 }));
+    const arrow = new THREE.BufferGeometry();
+    arrow.setAttribute("position", new THREE.Float32BufferAttribute([
+      -0.008, 0, -0.003, 0, 0, 0.011, 0, 0, 0.004,
+      0, 0, 0.011, 0.008, 0, -0.003, 0, 0, 0.004,
+    ], 3));
+    this.advanceMarkers = new THREE.InstancedMesh(arrow, new THREE.MeshBasicMaterial({
+      color: 0xffffff, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false,
+    }), 128);
+    this.advanceMarkers.count = 0;
+    this.advanceMarkers.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.advanceMarkers.frustumCulled = false;
+    this.scene.add(this.advanceMarkers);
     this.missileRoutes = this.createRouteSegments(this.missileRoutePositions, 0xff8b42, 0.56);
     this.shipRoutes = this.createRouteSegments(this.shipRoutePositions, 0x7ce8eb, 0.32);
     this.createBuildingBatches();
@@ -758,24 +775,25 @@ export class GlobeRenderer {
     this.scene.add(this.buildingGroup, this.missileGroup, this.shipGroup, this.spawnMarker);
     this.addStars();
 
-    this.renderer.domElement.addEventListener("pointerdown", (event) => this.pointerDown.set(event.clientX, event.clientY));
+    this.renderer.domElement.addEventListener("pointerdown", (event) => this.pointerIntent.down(event.pointerId, event.button, event.clientX, event.clientY));
+    this.renderer.domElement.addEventListener("pointermove", (event) => this.pointerIntent.move(event.pointerId, event.clientX, event.clientY));
+    this.renderer.domElement.addEventListener("pointercancel", () => this.pointerIntent.cancel());
     this.renderer.domElement.addEventListener("pointerup", (event) => {
-      if (event.button !== 0) return;
-      if (this.pointerDown.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 6) return;
-      const warshipId = this.warshipAtPointer(event.clientX, event.clientY);
-      if (warshipId >= 0) {
-        this.entityHandler("warship", warshipId);
+      if (!this.pointerIntent.up(event.pointerId, event.button, event.clientX, event.clientY)) return;
+      if (event.button === 2) {
+        const cell = this.cellAtPointer(event.clientX, event.clientY);
+        if (cell >= 0) this.commandHandler(cell, event.clientX, event.clientY);
         return;
       }
+      if (event.button !== 0) return;
+      const warshipId = this.warshipAtPointer(event.clientX, event.clientY);
+      if (warshipId >= 0 && this.entityHandler("warship", warshipId)) return;
       const rawCell = this.cellAtPointer(event.clientX, event.clientY);
       const cell = this.buildingCellAtPointer(event.clientX, event.clientY) ?? rawCell;
       if (cell >= 0) this.selectHandler(cell, rawCell);
     });
     this.renderer.domElement.addEventListener("contextmenu", (event) => {
       event.preventDefault();
-      if (this.pointerDown.distanceTo(new THREE.Vector2(event.clientX, event.clientY)) > 6) return;
-      const cell = this.cellAtPointer(event.clientX, event.clientY);
-      if (cell >= 0) this.commandHandler(cell, event.clientX, event.clientY);
     });
     window.addEventListener("resize", () => this.resize());
     this.resize();
@@ -789,7 +807,7 @@ export class GlobeRenderer {
     this.commandHandler = handler;
   }
 
-  onEntitySelect(handler: (kind: "warship", id: number) => void): void {
+  onEntitySelect(handler: (kind: "warship", id: number) => boolean): void {
     this.entityHandler = handler;
   }
 
@@ -896,9 +914,21 @@ export class GlobeRenderer {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.pointer.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
     this.raycaster.setFromCamera(this.pointer, this.camera);
-    const hit = this.raycaster.intersectObject(this.globe)[0];
-    if (!hit?.uv) return -1;
-    return lonLatToCell(hit.uv.x * 360 - 180, hit.uv.y * 180 - 90, this.world);
+    // Analytic sphere picking avoids testing ~600k triangles on every click.
+    // Refine against the same elevation sample used by structure placement.
+    this.pickSphere.radius = GLOBE_RADIUS * 1.028;
+    let cell = -1;
+    for (let iteration = 0; iteration < 4; iteration++) {
+      const hit = this.raycaster.ray.intersectSphere(this.pickSphere, this.pickPoint);
+      if (!hit) return -1;
+      hit.normalize().applyAxisAngle(ROTATION_AXIS, Math.PI / 2);
+      const theta = Math.atan2(hit.z, -hit.x);
+      const lon = ((theta * 180 / Math.PI + 360) % 360) - 180;
+      const lat = Math.asin(THREE.MathUtils.clamp(hit.y, -1, 1)) * 180 / Math.PI;
+      cell = lonLatToCell(lon, lat, this.world);
+      this.pickSphere.radius = this.terrainRadius(cell);
+    }
+    return cell;
   }
 
   private buildingCellAtPointer(clientX: number, clientY: number): number | undefined {
@@ -1503,6 +1533,7 @@ export class GlobeRenderer {
       const incoming = attack.defender === this.simulation.playerId;
       const mutual = this.mutualFrontIds.has(attack.id);
       label.classList.toggle("incoming", incoming);
+      label.classList.toggle("advancing", this.simulation.tick - (attack.lastCaptureTick ?? 0) <= 3);
       const attacker = nations[attack.attacker - 1];
       label.dataset.attackId = String(attack.id);
       label.dataset.cell = String(attack.frontCell);
@@ -1516,6 +1547,33 @@ export class GlobeRenderer {
       label.remove();
       this.attackLabels.delete(id);
     }
+  }
+
+  private updateAdvanceMarkers(time: number, summary: GameSummary): void {
+    let count = 0;
+    const cameraNormal = this.camera.position.clone().normalize();
+    const color = new THREE.Color();
+    for (const front of summary.attacks) {
+      if (!front.active || front.retreating || count >= 126) continue;
+      if (front.attacker !== summary.playerId && front.defender !== summary.playerId) continue;
+      const start = surfaceVector(front.frontCell, this.world, this.terrainRadius(front.frontCell) + 0.008);
+      if (start.clone().normalize().dot(cameraNormal) < 0.1) continue;
+      const destination = front.frontierCells?.[front.frontierHead ?? 0] ?? front.targetCell;
+      const heading = surfaceVector(destination, this.world, 1).sub(start.clone().normalize());
+      color.set(summary.nations[front.attacker - 1]?.color ?? "#ffffff").lerp(new THREE.Color(0xffffff), 0.38);
+      // One fixed, tiny instanced mesh for all visible advances, no particles,
+      // textures, lights, post-processing, or per-capture object allocation.
+      const motion = this.reducedMotion || summary.paused ? 0.5 : (time * 1.8 + front.id * 0.31) % 1;
+      for (let i = 0; i < 2; i++) {
+        const position = start.clone().addScaledVector(heading.clone().normalize(), (motion + i - 0.5) * 0.014);
+        this.setShipTransform(this.advanceMarkers, count, position, heading, 0.72 + motion * 0.16);
+        this.advanceMarkers.setColorAt(count++, color);
+      }
+    }
+    this.advanceMarkers.count = count;
+    this.advanceMarkers.visible = this.ownershipVisible && count > 0;
+    this.advanceMarkers.instanceMatrix.needsUpdate = true;
+    if (this.advanceMarkers.instanceColor) this.advanceMarkers.instanceColor.needsUpdate = true;
   }
 
   private loadCloseDetailImage(west: number, south: number, east: number, north: number): Promise<HTMLImageElement> {
@@ -1614,8 +1672,9 @@ export class GlobeRenderer {
     globeUniforms.cameraDistance.value = this.camera.position.length();
     this.updateSpawnMarker(summary.mode === "spawn" ? this.simulation.reservedCell : -1, timeSeconds);
     this.updateMutualBattles(summary.attacks, summary.nations);
-    if (this.lastEntityTick !== summary.tick) {
-      this.lastEntityTick = summary.tick;
+    this.updateAdvanceMarkers(timeSeconds, summary);
+    if (this.lastEntitySummary !== summary) {
+      this.lastEntitySummary = summary;
       this.updateBuildings(summary.buildings);
       this.updateMissiles(summary.missiles);
       this.updateShips(summary.navalExpeditions, summary.tradeShips, summary.warships);
@@ -1647,6 +1706,8 @@ export class GlobeRenderer {
       packedElevation: true,
       performanceMode: this.performanceMode,
       targetFps: this.targetFps,
+      advanceMarkers: this.advanceMarkers.visible ? this.advanceMarkers.count : 0,
+      reducedMotion: this.reducedMotion,
       drawCalls: this.renderer.info.render.calls,
       geometries: this.renderer.info.memory.geometries,
       shadowMapsEnabled: this.renderer.shadowMap.enabled,

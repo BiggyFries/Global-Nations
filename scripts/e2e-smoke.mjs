@@ -16,7 +16,7 @@ page.on("console", (message) => {
 });
 page.on("pageerror", (error) => errors.push(error.message));
 
-await page.goto("http://127.0.0.1:5173", { waitUntil: "networkidle" });
+await page.goto(process.env.GAME_URL ?? "http://127.0.0.1:5173", { waitUntil: "networkidle" });
 if (!(await page.locator(".guide-toggle").isVisible())) throw new Error("Pre-match guide option is missing.");
 await page.evaluate(() => { document.querySelector("#dev-mode").checked = true; });
 await page.click("#start-game");
